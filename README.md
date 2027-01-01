@@ -19,6 +19,8 @@ Standalone Bengali-first dealer business management website for purchase, sales,
 - Party statements, monthly/yearly P&L summaries, balance sheet snapshot and JSON export.
 - Owner-only Recycle Bin archive/restore for products, parties, accounts and warranty records; financial transactions remain in the ledger.
 - Owner-only month/year closing with write locks on dated financial postings in closed periods.
+- Owner-only reversal for unpaid purchase/sales invoices when no matching return exists; reversal mirrors journal lines and stock movements without deleting the source invoice.
+- JSON backup export and restricted restore into an empty business database only (maximum 5 MB / 1,000 records; existing data is never overwritten).
 - Double-entry journal rows for core postings and audit log.
 
 ## Accounting rules
@@ -38,4 +40,4 @@ Standalone Bengali-first dealer business management website for purchase, sales,
 5. Create Cash and Bank accounts, then add suppliers, dealers, S/Rs and products.
 
 ## Important
-This is an actively built first functional milestone, not yet a certified accounting product. Before live financial use, complete a live D1 smoke test, reconcile opening balances, verify return and settlement workflows, and test each staff role. Posted financial transactions are not hard-deleted; a full reversal workflow and comprehensive role-permission matrix remain future work. Online Shop, Marketing SMS and Mobile Top-up are intentionally out of scope. Keep regular exports and backups.
+This is an actively built first functional milestone, not yet a certified accounting product. Before live financial use, complete a live D1 smoke test, reconcile opening balances, verify return and settlement workflows, and test each staff role. Posted financial transactions are not hard-deleted. Reversal is deliberately limited to safe unpaid purchase/sales invoices; paid invoices, returns and complex cases require manual review. Comprehensive role-permission matrix remains future work. Online Shop, Marketing SMS and Mobile Top-up are intentionally out of scope. Keep regular exports and backups.
