@@ -401,7 +401,7 @@ async function handleApi(request, env) {
     await audit(env,user,"create","other_income",iid,b); return json({id:iid},201);
   }
   if (path === "/api/backup/export" && method === "GET") {
-    const names=["parties","products","business_transactions","transaction_items","stock_movements","money_accounts","money_transactions","capital_movements","sr_commissions","expenses","journal_entries","journal_lines","other_income","warranty_records","app_settings","audit_log"];
+    const names=["parties","products","business_transactions","transaction_items","stock_movements","money_accounts","money_transactions","capital_movements","sr_commissions","expenses","journal_entries","journal_lines","other_income","warranty_records","app_settings","audit_log","deleted_records","period_closings","notifications"];
     const data={exported_at:new Date().toISOString(),database:"dealer-business-manager-db",tables:{}};
     for(const name of names) data.tables[name]=(await env.DB.prepare("SELECT * FROM "+name).all()).results;
     return json(data,200,{"content-disposition":"attachment; filename=dealer-business-manager-backup.json"});
