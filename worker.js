@@ -89,7 +89,7 @@ async function handleApi(request, env) {
       env.DB.prepare("SELECT COALESCE(SUM((quantity_in-quantity_out)*unit_cost),0) v FROM stock_movements WHERE condition='good'").first(),
       env.DB.prepare("SELECT COALESCE(SUM(amount),0) v FROM expenses WHERE expense_date=?").bind(today()).first(),
       env.DB.prepare("SELECT COALESCE(SUM(CASE WHEN kind='purchase' THEN total-paid WHEN kind='purchase_return' THEN -(total-paid) ELSE 0 END),0) v FROM business_transactions WHERE kind IN ('purchase','purchase_return') AND status='posted'").first(),
-      env.DB.prepare("SELECT COALESCE(SUM(total-paid),0) v FROM business_transactions WHERE kind='sale' AND status='posted'").first()
+      env.DB.prepare("SELECT COALESCE(SUM(CASE WHEN kind='sale' THEN total-paid WHEN kind='sales_return' THEN -(total-paid) ELSE 0 END),0) v FROM business_transactions WHERE kind IN ('sale','sales_return') AND status='posted'").first()
     ]);
     return json({ today_sales: Number(sales.v), receivable: Number(saleDue.v), stock_value: Number(stock.v), today_expenses: Number(expenses.v), supplier_payable: Number(purchaseDue.v) });
   }
@@ -325,7 +325,7 @@ async function handleApi(request, env) {
       env.DB.prepare("SELECT COALESCE(SUM(amount),0) v FROM other_income"+(from&&to?" WHERE income_date BETWEEN ? AND ?":"")).bind(...binds).first(),
       env.DB.prepare("SELECT COALESCE(SUM((quantity_in-quantity_out)*unit_cost),0) v FROM stock_movements WHERE condition='good'").first(),
       env.DB.prepare("SELECT COALESCE(SUM(total-paid),0) v FROM business_transactions WHERE kind='sale' AND status='posted'").first(),
-      env.DB.prepare("SELECT COALESCE(SUM(total-paid),0) v FROM business_transactions WHERE kind='purchase' AND status='posted'").first(),
+      env.DB.prepare("SELECT COALESCE(SUM(CASE WHEN kind='purchase' THEN total-paid WHEN kind='purchase_return' THEN -(total-paid) ELSE 0 END),0) v FROM business_transactions WHERE kind IN ('purchase','purchase_return') AND status='posted'").first(),
       env.DB.prepare("SELECT COALESCE(SUM(earned_amount-paid_amount),0) v FROM sr_commissions WHERE status IN ('earned','part_paid')").first(),
       env.DB.prepare("SELECT COALESCE(SUM(CASE movement_type WHEN 'capital_in' THEN amount WHEN 'capital_return' THEN -amount ELSE 0 END),0) v FROM capital_movements").first(),
       env.DB.prepare("SELECT a.account_type,a.opening_balance+COALESCE(SUM(CASE WHEN m.direction IN ('in','transfer_in') THEN m.amount ELSE -m.amount END),0) balance FROM money_accounts a LEFT JOIN money_transactions m ON m.account_id=a.id WHERE a.is_active=1 GROUP BY a.id").all()
