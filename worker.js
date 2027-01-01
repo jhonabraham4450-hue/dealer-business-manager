@@ -578,7 +578,7 @@ async function handleApi(request, env) {
   if (path === "/api/transactions" && method === "DELETE") {
     if(user.role!=="owner") return fail("শুধু Owner বাতিল করতে পারবেন।",403);
     const txid=url.searchParams.get("id"); if(!txid) return fail("লেনদেনের ID দিন।");
-    return fail("Posted transaction সরাসরি delete করা যাবে না; reversal workflow পরের migration-এ যোগ করতে হবে।",409);
+    return fail("Posted transaction delete করা যাবে না। Details / Print থেকে Owner-only Reversal ব্যবহার করুন; শুধু unpaid purchase/sale invoice এবং কোনো matching return না থাকলে অনুমতি দেওয়া হবে।",409);
   }
   return fail("API route পাওয়া যায়নি।",404);
 }
