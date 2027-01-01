@@ -421,7 +421,10 @@ async function handleApi(request, env) {
     ]);
     const revenue=money(Number(rev.v)-Number(returns.v)), cost=Number(cogs.v), operating=Number(expenses.v), comm=Number(commission.v), damageLoss=Number(damage.v), income=Number(otherIncome.v);
     const gross=money(revenue-cost), net=money(gross-operating-comm-damageLoss+income);
-    const cash=money(cashRows.results.reduce((sum,a)=>sum+Number(a.balance||0),0));
+    const cash=money(cashRows.results.filter(a=>a.account_type==="cash").reduce((sum,a)=>sum+Number(a.balance||0),0));
+    const bank=money(cashRows.results.filter(a=>a.account_type==="bank").reduce((sum,a)=>sum+Number(a.balance||0),0));
+    const mobileMoney=money(cashRows.results.filter(a=>["bkash","nagad","other"].includes(a.account_type)).reduce((sum,a)=>sum+Number(a.balance||0),0));
+    const cashBankTotal=money(cash+bank+mobileMoney);
     const ledger=Object.fromEntries(accountBalances.results.map(x=>[x.account_code,{debit:Number(x.debit||0),credit:Number(x.credit||0)}]));
     const debitBalance=code=>Math.max(0,(ledger[code]?.debit||0)-(ledger[code]?.credit||0));
     const creditBalance=code=>Math.max(0,(ledger[code]?.credit||0)-(ledger[code]?.debit||0));
@@ -429,7 +432,7 @@ async function handleApi(request, env) {
     const supplierPayable=creditBalance("2100"), commissionDueLedger=creditBalance("2200"), customerAdvance=creditBalance("2300"), capitalLiability=creditBalance("3000");
     const assets=money(cash+ar+supplierAdvance+otherReceivable+capitalAdvance+Number(stock.v));
     const liabilities=money(supplierPayable+commissionDueLedger+customerAdvance+capitalLiability);
-    return json({revenue:Number(rev.v),sales_returns:Number(returns.v),net_sales:revenue,cost_of_goods_sold:cost,gross_profit:gross,expenses:operating,commission_expense:comm,damage_loss:damageLoss,other_income:income,net_profit:net,stock_value:Number(stock.v),receivables:ar,supplier_advances:supplierAdvance,other_receivables:otherReceivable,supplier_payables:supplierPayable,customer_advances:customerAdvance,commission_payable:commissionDueLedger,capital_balance:money(capitalLiability-capitalAdvance),capital_provider_due:capitalLiability,capital_provider_advance:capitalAdvance,cash_bank_balance:cash,total_assets:assets,total_liabilities:liabilities,equity:money(assets-liabilities)});
+    return json({revenue:Number(rev.v),sales_returns:Number(returns.v),net_sales:revenue,cost_of_goods_sold:cost,gross_profit:gross,expenses:operating,commission_expense:comm,damage_loss:damageLoss,other_income:income,net_profit:net,stock_value:Number(stock.v),receivables:ar,supplier_advances:supplierAdvance,other_receivables:otherReceivable,supplier_payables:supplierPayable,customer_advances:customerAdvance,commission_payable:commissionDueLedger,capital_balance:money(capitalLiability-capitalAdvance),capital_provider_due:capitalLiability,capital_provider_advance:capitalAdvance,cash_balance:cash,bank_balance:bank,mobile_money_balance:mobileMoney,cash_bank_balance:cashBankTotal,total_assets:assets,total_liabilities:liabilities,equity:money(assets-liabilities)});
   }
   if (path === "/api/expiry" && method === "GET") {
     const items=(await env.DB.prepare("SELECT p.id,p.name,p.sku,p.expiry_date,COALESCE(SUM(CASE WHEN s.condition='good' THEN s.quantity_in-s.quantity_out ELSE 0 END),0) quantity FROM products p LEFT JOIN stock_movements s ON s.product_id=p.id WHERE p.is_active=1 AND p.expiry_date IS NOT NULL GROUP BY p.id ORDER BY p.expiry_date").all()).results;
