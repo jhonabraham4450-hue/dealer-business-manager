@@ -430,7 +430,7 @@ async function handleApi(request, env) {
     const creditBalance=code=>Math.max(0,(ledger[code]?.credit||0)-(ledger[code]?.debit||0));
     const ar=debitBalance("1100"), supplierAdvance=debitBalance("1300"), otherReceivable=debitBalance("1400"), capitalAdvance=debitBalance("3000");
     const supplierPayable=creditBalance("2100"), commissionDueLedger=creditBalance("2200"), customerAdvance=creditBalance("2300"), capitalLiability=creditBalance("3000");
-    const assets=money(cash+ar+supplierAdvance+otherReceivable+capitalAdvance+Number(stock.v));
+    const assets=money(cashBankTotal+ar+supplierAdvance+otherReceivable+capitalAdvance+Number(stock.v));
     const liabilities=money(supplierPayable+commissionDueLedger+customerAdvance+capitalLiability);
     return json({revenue:Number(rev.v),sales_returns:Number(returns.v),net_sales:revenue,cost_of_goods_sold:cost,gross_profit:gross,expenses:operating,commission_expense:comm,damage_loss:damageLoss,other_income:income,net_profit:net,stock_value:Number(stock.v),receivables:ar,supplier_advances:supplierAdvance,other_receivables:otherReceivable,supplier_payables:supplierPayable,customer_advances:customerAdvance,commission_payable:commissionDueLedger,capital_balance:money(capitalLiability-capitalAdvance),capital_provider_due:capitalLiability,capital_provider_advance:capitalAdvance,cash_balance:cash,bank_balance:bank,mobile_money_balance:mobileMoney,cash_bank_balance:cashBankTotal,total_assets:assets,total_liabilities:liabilities,equity:money(assets-liabilities)});
   }
