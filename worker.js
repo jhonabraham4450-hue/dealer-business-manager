@@ -356,6 +356,21 @@ async function handleApi(request, env) {
     const rows=(await env.DB.prepare("SELECT s.*,p.name product_name,p.sku FROM stock_movements s JOIN products p ON p.id=s.product_id ORDER BY s.movement_date DESC,s.created_at DESC LIMIT 500").all()).results;
     return json({items:rows});
   }
+  if (path === "/api/stock/adjust" && method === "POST") {
+    const b=await readBody(request), qty=Number(b?.quantity), costInput=Number(b?.unit_cost||0);
+    if(!b?.product_id || !(qty>0) || !["in","out"].includes(b.adjustment_type) || !String(b.notes||"").trim()) return fail("পণ্য, সঠিক পরিমাণ, যোগ/বিয়োগের ধরন এবং কারণ দিন।");
+    if(!Number.isFinite(qty) || !Number.isFinite(costInput) || costInput<0) return fail("পরিমাণ বা ক্রয়মূল্য সঠিক নয়।");
+    const product=await env.DB.prepare("SELECT id,name,purchase_price FROM products WHERE id=? AND is_active=1").bind(b.product_id).first();
+    if(!product) return fail("পণ্য পাওয়া যায়নি বা নিষ্ক্রিয়।",404);
+    const date=b.movement_date||today(); if(await isPeriodClosed(env,date)) return fail("এই তারিখের হিসাবের সময়কাল বন্ধ।",409);
+    const st=await stockFor(env,b.product_id);
+    if(b.adjustment_type==="out" && st.qty<qty) return fail("বর্তমান ভালো স্টকের চেয়ে বেশি বিয়োগ করা যাবে না। বর্তমান স্টক: "+st.qty);
+    const unitCost=b.adjustment_type==="in"?costInput:st.avg;
+    if(b.adjustment_type==="in" && !(unitCost>0)) return fail("স্টক যোগের সময় প্রতি এককের ক্রয়মূল্য দিন।");
+    const amount=money(qty*unitCost), sid=id(), je=id();
+    const statements=[env.DB.prepare("INSERT INTO stock_movements(id,product_id,movement_date,movement_type,quantity_in,quantity_out,unit_cost,condition,notes) VALUES(?,?,?,?,?,?,?,?,?)").bind(sid,b.product_id,date,"adjustment",b.adjustment_type==="in"?qty:0,b.adjustment_type==="out"?qty:0,unitCost,"good",String(b.notes).trim()),env.DB.prepare("INSERT INTO journal_entries(id,entry_date,source_type,source_id,memo) VALUES(?,?,?,?,?)").bind(je,date,"stock_adjustment",sid,(b.adjustment_type==="in"?"Manual stock addition: ":"Manual stock reduction: ")+product.name),env.DB.prepare("INSERT INTO journal_lines(id,journal_entry_id,account_code,account_name,debit,credit,product_id) VALUES(?,?,?,?,?,?,?)").bind(id(),je,b.adjustment_type==="in"?"1200":"5200",b.adjustment_type==="in"?"Inventory":"Stock Adjustment Loss",amount,0,b.product_id),env.DB.prepare("INSERT INTO journal_lines(id,journal_entry_id,account_code,account_name,debit,credit,product_id) VALUES(?,?,?,?,?,?,?)").bind(id(),je,b.adjustment_type==="in"?"3900":"1200",b.adjustment_type==="in"?"Opening Balance Equity":"Inventory",0,amount,b.product_id)];
+    await env.DB.batch(statements); await audit(env,user,"adjust", "stock",sid,{...b,unit_cost:unitCost,amount}); return json({id:sid,quantity:qty,unit_cost:unitCost,amount},201);
+  }
   if (path === "/api/capital" && method === "GET") return json({items:(await env.DB.prepare("SELECT c.*,p.name provider_name FROM capital_movements c JOIN parties p ON p.id=c.provider_id ORDER BY movement_date DESC").all()).results});
   if (path === "/api/capital" && method === "POST") {
     const b=await readBody(request); if(!b?.provider_id || !b.money_account_id || !(Number(b.amount)>0) || !["capital_in","capital_return","profit_share"].includes(b.movement_type)) return fail("পুঁজির তথ্য সঠিকভাবে দিন।");
