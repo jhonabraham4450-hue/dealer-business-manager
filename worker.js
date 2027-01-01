@@ -166,6 +166,11 @@ async function handleApi(request, env) {
       stockRows.push({product_id:product.id,qty,price,cost,isIn,condition:String(b.resalable)==="false" && b.kind==="sales_return"?"damaged":"good"});
     }
     const discount=Number(b.discount||0), total=money(Math.max(0,subtotal-discount)), paid=Math.min(total,Math.max(0,Number(b.paid||0)));
+    if(b.kind==="purchase" && subtotal>0 && discount>0) {
+      const factor=total/subtotal;
+      for(const r of rows) r.unit_cost=money(r.unit_cost*factor);
+      for(const st of stockRows) st.cost=money(st.cost*factor);
+    }
     const entryId=id(), stmts=[
       env.DB.prepare("INSERT INTO business_transactions(id,transaction_no,kind,party_id,transaction_date,subtotal,discount,total,paid,payment_method,status,notes,created_by) VALUES(?,?,?,?,?,?,?,?,?,?, 'posted',?,?)")
         .bind(txid,no,b.kind,b.party_id,date,money(subtotal),discount,total,paid,b.payment_method||"due",b.notes||null,user.id)
