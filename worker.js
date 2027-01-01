@@ -68,6 +68,10 @@ async function handleApi(request, env) {
     const row = await env.DB.prepare("SELECT COUNT(*) n FROM products").first();
     return json({ ok: true, database: "connected", products: Number(row.n) });
   }
+  if (path === "/api/auth/status" && method === "GET") {
+    const count = await env.DB.prepare("SELECT COUNT(*) n FROM app_users").first();
+    return json({ setup_required: Number(count.n) === 0 });
+  }
   if (path === "/api/auth/setup" && method === "POST") return authSetup(request, env);
   if (path === "/api/auth/login" && method === "POST") return authLogin(request, env);
   if (path === "/api/auth/logout" && method === "POST") {
@@ -204,7 +208,7 @@ async function handleApi(request, env) {
   if (path === "/api/commissions" && method === "POST") {
     const b=await readBody(request); if(!b?.sr_party_id || !(Number(b.sales_base)>=0) || !(Number(b.rate_percent)>=0)) return fail("S/R ও কমিশনের তথ্য দিন।");
     const cid=id(), earned=money(Number(b.sales_base)*Number(b.rate_percent)/100);
-    await env.DB.prepare("INSERT INTO sr_commissions(id,sr_party_id,earned_date,sales_base,rate_percent,earned_amount,paid_amount,status,notes) VALUES(?,?,?,?,?,?,0,'earned',?)").bind(cid,b.earned_date||today(),b.sr_party_id,Number(b.sales_base),Number(b.rate_percent),earned,b.notes||null).run();
+    await env.DB.prepare("INSERT INTO sr_commissions(id,sr_party_id,earned_date,sales_base,rate_percent,earned_amount,paid_amount,status,notes) VALUES(?,?,?,?,?,?,0,'earned',?)").bind(cid,b.sr_party_id,b.earned_date||today(),Number(b.sales_base),Number(b.rate_percent),earned,b.notes||null).run();
     return json({id:cid,earned_amount:earned},201);
   }
   if (path === "/api/reports" && method === "GET") {
