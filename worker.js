@@ -82,6 +82,9 @@ async function handleApi(request, env) {
   const user = await currentUser(request, env);
   if (path === "/api/me" && method === "GET") return user ? json({ user }) : fail("অনুগ্রহ করে লগইন করুন।", 401);
   if (!user) return fail("অনুগ্রহ করে লগইন করুন।", 401);
+  // Viewer accounts are strictly read-only; enforce this centrally for every API write.
+  if (user.role === "viewer" && ["POST", "PUT", "PATCH", "DELETE"].includes(method))
+    return fail("Viewer অ্যাকাউন্টে শুধু তথ্য দেখা যাবে; পরিবর্তনের অনুমতি নেই।", 403);
   if (method === "GET" && path === "/api/dashboard") {
     const [sales, receivable, stock, expenses, purchaseDue, saleDue] = await Promise.all([
       env.DB.prepare("SELECT COALESCE(SUM(total),0) v FROM business_transactions WHERE kind='sale' AND status='posted' AND transaction_date=?").bind(today()).first(),
