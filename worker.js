@@ -324,7 +324,7 @@ async function handleApi(request, env) {
       env.DB.prepare("SELECT COALESCE(SUM(jl.debit-jl.credit),0) v FROM journal_lines jl JOIN journal_entries je ON je.id=jl.journal_entry_id WHERE jl.account_code='5200'"+(from&&to?" AND je.entry_date BETWEEN ? AND ?":"")).bind(...binds).first(),
       env.DB.prepare("SELECT COALESCE(SUM(amount),0) v FROM other_income"+(from&&to?" WHERE income_date BETWEEN ? AND ?":"")).bind(...binds).first(),
       env.DB.prepare("SELECT COALESCE(SUM((quantity_in-quantity_out)*unit_cost),0) v FROM stock_movements WHERE condition='good'").first(),
-      env.DB.prepare("SELECT COALESCE(SUM(total-paid),0) v FROM business_transactions WHERE kind='sale' AND status='posted'").first(),
+      env.DB.prepare("SELECT COALESCE(SUM(CASE WHEN kind='sale' THEN total-paid WHEN kind='sales_return' THEN -(total-paid) ELSE 0 END),0) v FROM business_transactions WHERE kind IN ('sale','sales_return') AND status='posted'").first(),
       env.DB.prepare("SELECT COALESCE(SUM(CASE WHEN kind='purchase' THEN total-paid WHEN kind='purchase_return' THEN -(total-paid) ELSE 0 END),0) v FROM business_transactions WHERE kind IN ('purchase','purchase_return') AND status='posted'").first(),
       env.DB.prepare("SELECT COALESCE(SUM(earned_amount-paid_amount),0) v FROM sr_commissions WHERE status IN ('earned','part_paid')").first(),
       env.DB.prepare("SELECT COALESCE(SUM(CASE movement_type WHEN 'capital_in' THEN amount WHEN 'capital_return' THEN -amount ELSE 0 END),0) v FROM capital_movements").first(),
