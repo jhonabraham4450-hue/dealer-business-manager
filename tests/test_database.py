@@ -119,5 +119,66 @@ class DatabaseSchemaTests(unittest.TestCase):
             )
 
 
+    def test_stock_reversal_mirrors_original_movement(self):
+        self.db.execute("INSERT INTO products(id,name) VALUES('p-rev','Reversal item')")
+        self.db.execute(
+            """INSERT INTO stock_movements
+            (id,product_id,movement_date,movement_type,quantity_in,quantity_out,unit_cost,condition)
+            VALUES('original','p-rev','2027-01-01','purchase',5,0,100,'good')"""
+        )
+        self.db.execute(
+            """INSERT INTO stock_movements
+            (id,product_id,movement_date,movement_type,quantity_in,quantity_out,unit_cost,condition)
+            VALUES('reverse','p-rev','2027-01-02','adjustment',0,5,100,'good')"""
+        )
+        qty, value = self.db.execute(
+            """SELECT SUM(quantity_in-quantity_out),
+                      SUM((quantity_in-quantity_out)*unit_cost)
+               FROM stock_movements WHERE product_id='p-rev' AND condition='good'"""
+        ).fetchone()
+        self.assertEqual(qty, 0)
+        self.assertEqual(value, 0)
+
+    def test_journal_reversal_swaps_debit_and_credit(self):
+        self.db.executemany(
+            "INSERT INTO journal_entries(id,entry_date,source_type) VALUES(?,?,?)",
+            [
+                ("j-original", "2027-01-01", "purchase"),
+                ("j-reverse", "2027-01-02", "transaction_reversal"),
+            ],
+        )
+        self.db.executemany(
+            """INSERT INTO journal_lines
+            (id,journal_entry_id,account_code,account_name,debit,credit)
+            VALUES(?,?,?,?,?,?)""",
+            [
+                ("orig-dr", "j-original", "1200", "Inventory", 500, 0),
+                ("orig-cr", "j-original", "2100", "Supplier Payable", 0, 500),
+                ("rev-dr", "j-reverse", "2100", "Supplier Payable", 500, 0),
+                ("rev-cr", "j-reverse", "1200", "Inventory", 0, 500),
+            ],
+        )
+        net = self.db.execute(
+            """SELECT account_code, SUM(debit-credit)
+               FROM journal_lines WHERE journal_entry_id IN ('j-original','j-reverse')
+               GROUP BY account_code"""
+        ).fetchall()
+        self.assertEqual({code: amount for code, amount in net}, {"1200": 0, "2100": 0})
+
+    def test_reversal_guard_detects_later_manual_stock_adjustment(self):
+        self.db.execute("INSERT INTO products(id,name) VALUES('p-guard','Guard item')")
+        self.db.execute(
+            """INSERT INTO stock_movements
+            (id,product_id,movement_date,movement_type,quantity_in,unit_cost,condition,created_at)
+            VALUES('later-adjust','p-guard','2027-01-02','damage',2,50,'good','2027-01-02 10:00:00')"""
+        )
+        count = self.db.execute(
+            """SELECT COUNT(*) FROM stock_movements
+               WHERE product_id=? AND created_at>=?
+                 AND COALESCE(source_transaction_id,'')<>?""",
+            ("p-guard", "2027-01-01 10:00:00", "tx-1"),
+        ).fetchone()[0]
+        self.assertEqual(count, 1)
+
 if __name__ == "__main__":
     unittest.main()
