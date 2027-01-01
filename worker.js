@@ -189,6 +189,26 @@ async function handleApi(request, env) {
     await audit(env,user,"post",b.kind,txid,{transaction_no:no,total,paid});
     return json({id:txid,transaction_no:no,total,paid},201);
   }
+  if (path === "/api/settlements" && method === "POST") {
+    const b=await readBody(request); const amount=money(b?.amount);
+    if(!b?.transaction_id || !b?.money_account_id || !(amount>0)) return fail("লেনদেন, অ্যাকাউন্ট ও পরিমাণ দিন।");
+    const tx=await env.DB.prepare("SELECT * FROM business_transactions WHERE id=? AND status='posted'").bind(b.transaction_id).first();
+    const account=await env.DB.prepare("SELECT * FROM money_accounts WHERE id=? AND is_active=1").bind(b.money_account_id).first();
+    if(!tx||!account) return fail("লেনদেন বা অ্যাকাউন্ট পাওয়া যায়নি।",404);
+    const due=money(Number(tx.total)-Number(tx.paid));
+    if(amount>due) return fail("বকেয়ার চেয়ে বেশি টাকা নেওয়া/দেওয়া যাবে না।");
+    const isSale=tx.kind==="sale", je=id(), date=b.payment_date||today(), newPaid=money(Number(tx.paid)+amount);
+    const debitCode=isSale?"1000":"2100", debitName=isSale?"Cash/Bank":"Supplier Payable";
+    const creditCode=isSale?"1100":"1000", creditName=isSale?"Accounts Receivable":"Cash/Bank";
+    await env.DB.batch([
+      env.DB.prepare("UPDATE business_transactions SET paid=? WHERE id=?").bind(newPaid,tx.id),
+      env.DB.prepare("INSERT INTO money_transactions(id,account_id,transaction_date,direction,amount,category,party_id,linked_transaction_id,reference_no,notes) VALUES(?,?,?,?,?,?,?,?,?,?)").bind(id(),account.id,date,isSale?"in":"out",amount,isSale?"dealer_collection":"supplier_payment",tx.party_id,tx.id,b.reference_no||null,b.notes||null),
+      env.DB.prepare("INSERT INTO journal_entries(id,entry_date,source_type,source_id,memo) VALUES(?,?,?,?,?)").bind(je,date,"settlement",tx.id,isSale?"Dealer/customer collection":"Supplier payment"),
+      env.DB.prepare("INSERT INTO journal_lines(id,journal_entry_id,account_code,account_name,debit,credit,party_id) VALUES(?,?,?,?,?,?,?)").bind(id(),je,debitCode,debitName,amount,0,tx.party_id),
+      env.DB.prepare("INSERT INTO journal_lines(id,journal_entry_id,account_code,account_name,debit,credit,party_id) VALUES(?,?,?,?,?,?,?)").bind(id(),je,creditCode,creditName,0,amount,tx.party_id)
+    ]);
+    await audit(env,user,"settlement",tx.kind,tx.id,{amount,newPaid}); return json({ok:true,paid:newPaid,due:money(due-amount)});
+  }
   if (path === "/api/transfers" && method === "POST") {
     const b=await readBody(request); const amount=money(b?.amount);
     if(!b?.from_account_id || !b?.to_account_id || b.from_account_id===b.to_account_id || !(amount>0)) return fail("দুটি আলাদা অ্যাকাউন্ট ও সঠিক পরিমাণ দিন।");
