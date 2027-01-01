@@ -384,7 +384,7 @@ async function handleApi(request, env) {
   if (path === "/api/commissions/pay" && method === "POST") {
     const b=await readBody(request); if(!b?.commission_id || !(Number(b.amount)>0) || !b.money_account_id) return fail("কমিশন, পরিমাণ ও পেমেন্ট অ্যাকাউন্ট দিন।");
     const c=await env.DB.prepare("SELECT * FROM sr_commissions WHERE id=?").bind(b.commission_id).first();
-    const a=await env.DB.prepare("SELECT * FROM money_accounts WHERE id=?").bind(b.money_account_id).first();
+    const a=await env.DB.prepare("SELECT * FROM money_accounts WHERE id=? AND is_active=1").bind(b.money_account_id).first();
     if(!c || !a) return fail("কমিশন বা অ্যাকাউন্ট পাওয়া যায়নি।",404);
     const amount=money(b.amount), due=money(Number(c.earned_amount)-Number(c.paid_amount));
     if(amount>due) return fail("বকেয়া কমিশনের চেয়ে বেশি পরিশোধ করা যাবে না।");
@@ -394,7 +394,6 @@ async function handleApi(request, env) {
       env.DB.prepare("INSERT INTO money_transactions(id,account_id,transaction_date,direction,amount,category,party_id,notes) VALUES(?,?,?,'out',?,'sr_commission_payment',?,?)").bind(id(),a.id,date,amount,c.sr_party_id,b.notes||null),
       env.DB.prepare("INSERT INTO journal_entries(id,entry_date,source_type,source_id,memo) VALUES(?,?,?,?,?)").bind(je,date,"commission_payment",c.id,"S/R commission paid"),
       env.DB.prepare("INSERT INTO journal_lines(id,journal_entry_id,account_code,account_name,debit,credit,party_id) VALUES(?,?,?,?,?,?,?)").bind(id(),je,"2200","S/R Commission Payable",amount,0,c.sr_party_id),
-      env.DB.prepare("INSERT INTO journal_lines(id,journal_entry_id,account_code,account_name,debit,credit) VALUES(?,?,?,?,?,?)").bind(id(),je,"1000","Cash/Bank",0,amount),
       env.DB.prepare("INSERT INTO journal_lines(id,journal_entry_id,account_code,account_name,debit,credit) VALUES(?,?,?,?,?,?)").bind(id(),je,"1000","Cash/Bank",0,amount)
     ]);
     await audit(env,user,"pay","sr_commission",c.id,{amount,payment_date:date,money_account_id:a.id,paid_total:newPaid,due_after:money(due-amount)});
