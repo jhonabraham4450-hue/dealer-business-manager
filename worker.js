@@ -1,0 +1,239 @@
+const json = (data, status = 200, headers = {}) =>
+  new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8", ...headers } });
+const fail = (message, status = 400) => json({ error: message }, status);
+const id = () => crypto.randomUUID();
+const today = () => new Date().toISOString().slice(0, 10);
+const money = n => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+const cookie = (value, maxAge) => \`dbm_session=\${value}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=\${maxAge}\`;
+async function digest(value) {
+  const bytes = new TextEncoder().encode(value);
+  const hash = await crypto.subtle.digest("SHA-256", bytes);
+  return [...new Uint8Array(hash)].map(x => x.toString(16).padStart(2, "0")).join("");
+}
+async function passwordHash(password, salt = crypto.randomUUID()) {
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", salt: new TextEncoder().encode(salt), iterations: 150000, hash: "SHA-256" }, key, 256);
+  return { hash: [...new Uint8Array(bits)].map(x => x.toString(16).padStart(2, "0")).join(""), salt };
+}
+async function readBody(request) {
+  try { return await request.json(); } catch { return null; }
+}
+async function currentUser(request, env) {
+  const token = (request.headers.get("cookie") || "").split(";").map(x => x.trim()).find(x => x.startsWith("dbm_session="))?.slice(12);
+  if (!token) return null;
+  const tokenHash = await digest(token);
+  return await env.DB.prepare("SELECT u.id,u.name,u.email,u.role FROM auth_sessions s JOIN app_users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>? AND u.is_active=1").bind(tokenHash, new Date().toISOString()).first();
+}
+async function audit(env, user, action, type, entityId, after) {
+  await env.DB.prepare("INSERT INTO audit_log(id,user_id,action,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)")
+    .bind(id(), user?.id || null, action, type, entityId || null, after ? JSON.stringify(after) : null).run();
+}
+async function stockFor(env, productId) {
+  const row = await env.DB.prepare("SELECT COALESCE(SUM(quantity_in-quantity_out),0) qty, COALESCE(SUM((quantity_in-quantity_out)*unit_cost),0) value FROM stock_movements WHERE product_id=? AND condition='good'").bind(productId).first();
+  return { qty: Number(row?.qty || 0), value: Number(row?.value || 0), avg: Number(row?.qty || 0) > 0 ? Number(row.value) / Number(row.qty) : 0 };
+}
+function line(entryId, code, name, debit, credit, partyId = null, productId = null) {
+  return ["INSERT INTO journal_lines(id,journal_entry_id,account_code,account_name,debit,credit,party_id,product_id) VALUES(?,?,?,?,?,?,?,?)",
+    id(), entryId, code, name, money(debit), money(credit), partyId, productId];
+}
+async function authSetup(request, env) {
+  const count = await env.DB.prepare("SELECT COUNT(*) n FROM app_users").first();
+  if (Number(count.n) > 0) return fail("Owner account already exists. Please log in.", 409);
+  const body = await readBody(request);
+  if (!body || !body.name?.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(body.email || "") || (body.password || "").length < 10)
+    return fail("নাম, সঠিক ইমেইল এবং কমপক্ষে ১০ অক্ষরের পাসওয়ার্ড দিন।");
+  const { hash, salt } = await passwordHash(body.password);
+  const userId = id(), token = crypto.randomUUID(), expires = new Date(Date.now() + 7 * 86400000).toISOString();
+  await env.DB.batch([
+    env.DB.prepare("INSERT INTO app_users(id,name,email,password_hash,role) VALUES(?,?,?,?,'owner')").bind(userId, body.name.trim(), body.email.toLowerCase(), salt + ":" + hash),
+    env.DB.prepare("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES(?,?,?,?)").bind(id(), userId, await digest(token), expires)
+  ]);
+  return json({ ok: true, user: { id: userId, name: body.name.trim(), email: body.email.toLowerCase(), role: "owner" } }, 201, { "set-cookie": cookie(token, 604800) });
+}
+async function authLogin(request, env) {
+  const body = await readBody(request);
+  if (!body?.email || !body?.password) return fail("ইমেইল ও পাসওয়ার্ড দিন।");
+  const user = await env.DB.prepare("SELECT * FROM app_users WHERE email=? AND is_active=1").bind(body.email.toLowerCase()).first();
+  if (!user) return fail("ইমেইল বা পাসওয়ার্ড সঠিক নয়।", 401);
+  const [salt, stored] = user.password_hash.split(":");
+  const computed = await passwordHash(body.password, salt);
+  if (computed.hash !== stored) return fail("ইমেইল বা পাসওয়ার্ড সঠিক নয়।", 401);
+  const token = crypto.randomUUID(), expires = new Date(Date.now() + 7 * 86400000).toISOString();
+  await env.DB.prepare("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES(?,?,?,?)").bind(id(), user.id, await digest(token), expires).run();
+  return json({ ok: true, user: { id: user.id, name: user.name, email: user.email, role: user.role } }, 200, { "set-cookie": cookie(token, 604800) });
+}
+async function handleApi(request, env) {
+  const url = new URL(request.url), path = url.pathname, method = request.method;
+  if (path === "/api/health" && method === "GET") {
+    const row = await env.DB.prepare("SELECT COUNT(*) n FROM products").first();
+    return json({ ok: true, database: "connected", products: Number(row.n) });
+  }
+  if (path === "/api/auth/setup" && method === "POST") return authSetup(request, env);
+  if (path === "/api/auth/login" && method === "POST") return authLogin(request, env);
+  if (path === "/api/auth/logout" && method === "POST") {
+    const token = (request.headers.get("cookie") || "").split(";").map(x => x.trim()).find(x => x.startsWith("dbm_session="))?.slice(12);
+    if (token) await env.DB.prepare("DELETE FROM auth_sessions WHERE token_hash=?").bind(await digest(token)).run();
+    return json({ ok: true }, 200, { "set-cookie": cookie("", 0) });
+  }
+  const user = await currentUser(request, env);
+  if (path === "/api/me" && method === "GET") return user ? json({ user }) : fail("অনুগ্রহ করে লগইন করুন।", 401);
+  if (!user) return fail("অনুগ্রহ করে লগইন করুন।", 401);
+  if (method === "GET" && path === "/api/dashboard") {
+    const [sales, receivable, stock, expenses, purchaseDue, saleDue] = await Promise.all([
+      env.DB.prepare("SELECT COALESCE(SUM(total),0) v FROM business_transactions WHERE kind='sale' AND status='posted' AND transaction_date=?").bind(today()).first(),
+      env.DB.prepare("SELECT COALESCE(SUM(total-paid),0) v FROM business_transactions WHERE kind='sale' AND status='posted'").first(),
+      env.DB.prepare("SELECT COALESCE(SUM((quantity_in-quantity_out)*unit_cost),0) v FROM stock_movements WHERE condition='good'").first(),
+      env.DB.prepare("SELECT COALESCE(SUM(amount),0) v FROM expenses WHERE expense_date=?").bind(today()).first(),
+      env.DB.prepare("SELECT COALESCE(SUM(total-paid),0) v FROM business_transactions WHERE kind='purchase' AND status='posted'").first(),
+      env.DB.prepare("SELECT COALESCE(SUM(total-paid),0) v FROM business_transactions WHERE kind='sale' AND status='posted'").first()
+    ]);
+    return json({ today_sales: Number(sales.v), receivable: Number(saleDue.v), stock_value: Number(stock.v), today_expenses: Number(expenses.v), supplier_payable: Number(purchaseDue.v) });
+  }
+  if (path === "/api/parties" && method === "GET") {
+    const type = url.searchParams.get("type");
+    const q = type ? env.DB.prepare("SELECT * FROM parties WHERE is_active=1 AND party_type=? ORDER BY name").bind(type) : env.DB.prepare("SELECT * FROM parties WHERE is_active=1 ORDER BY name");
+    return json({ items: (await q.all()).results });
+  }
+  if (path === "/api/parties" && method === "POST") {
+    const b = await readBody(request);
+    if (!b?.name?.trim() || !["supplier","dealer","customer","sr","capital_provider","other"].includes(b.party_type)) return fail("নাম ও সঠিক পার্টির ধরন দিন।");
+    const pid = id();
+    await env.DB.prepare("INSERT INTO parties(id,party_type,name,phone,address,opening_balance,balance_side,notes) VALUES(?,?,?,?,?,?,?,?)")
+      .bind(pid,b.party_type,b.name.trim(),b.phone||null,b.address||null,Number(b.opening_balance||0),b.balance_side==="credit"?"credit":"debit",b.notes||null).run();
+    await audit(env,user,"create","party",pid,b); return json({ id: pid },201);
+  }
+  if (path === "/api/products" && method === "GET") {
+    return json({ items: (await env.DB.prepare("SELECT * FROM products WHERE is_active=1 ORDER BY name").all()).results });
+  }
+  if (path === "/api/products" && method === "POST") {
+    const b=await readBody(request);
+    if(!b?.name?.trim()) return fail("পণ্যের নাম দিন।");
+    const pid=id();
+    try {
+      await env.DB.prepare("INSERT INTO products(id,sku,name,unit,purchase_price,sale_price,reorder_level,expiry_date) VALUES(?,?,?,?,?,?,?,?)")
+        .bind(pid,b.sku||null,b.name.trim(),b.unit||"pcs",Number(b.purchase_price||0),Number(b.sale_price||0),Number(b.reorder_level||0),b.expiry_date||null).run();
+      if(Number(b.opening_qty||0)>0) await env.DB.prepare("INSERT INTO stock_movements(id,product_id,movement_date,movement_type,quantity_in,unit_cost,condition,notes) VALUES(?,?,?,'opening',?,?,'good','Opening stock')").bind(id(),pid,today(),Number(b.opening_qty),Number(b.purchase_price||0)).run();
+      await audit(env,user,"create","product",pid,b); return json({id:pid},201);
+    } catch(e) { return fail("পণ্য সংরক্ষণ হয়নি। SKU আগে ব্যবহৃত হয়ে থাকতে পারে।"); }
+  }
+  if (path === "/api/accounts" && method === "GET") return json({items:(await env.DB.prepare("SELECT * FROM money_accounts WHERE is_active=1 ORDER BY name").all()).results});
+  if (path === "/api/accounts" && method === "POST") {
+    const b=await readBody(request);
+    if(!b?.name?.trim() || !["cash","bank","bkash","nagad","other"].includes(b.account_type)) return fail("অ্যাকাউন্টের নাম ও ধরন দিন।");
+    const aid=id();
+    await env.DB.prepare("INSERT INTO money_accounts(id,account_type,name,opening_balance) VALUES(?,?,?,?)").bind(aid,b.account_type,b.name.trim(),Number(b.opening_balance||0)).run();
+    await audit(env,user,"create","money_account",aid,b); return json({id:aid},201);
+  }
+  if (path === "/api/transactions" && method === "GET") {
+    const kind=url.searchParams.get("kind");
+    const q=kind?env.DB.prepare("SELECT t.*,p.name party_name FROM business_transactions t LEFT JOIN parties p ON p.id=t.party_id WHERE t.kind=? ORDER BY t.transaction_date DESC,t.created_at DESC LIMIT 300").bind(kind):env.DB.prepare("SELECT t.*,p.name party_name FROM business_transactions t LEFT JOIN parties p ON p.id=t.party_id ORDER BY t.transaction_date DESC,t.created_at DESC LIMIT 300");
+    return json({items:(await q.all()).results});
+  }
+  if (path === "/api/transactions" && method === "POST") {
+    const b=await readBody(request);
+    if(!b || !["purchase","sale","purchase_return","sales_return"].includes(b.kind) || !Array.isArray(b.items) || !b.items.length || !b.party_id) return fail("লেনদেনের ধরন, পার্টি এবং পণ্য যোগ করুন।");
+    const date=b.transaction_date||today(), txid=id(), no="DBM-"+Date.now().toString(36).toUpperCase();
+    let subtotal=0, cogs=0; const rows=[], stockRows=[];
+    for(const item of b.items) {
+      const product=await env.DB.prepare("SELECT * FROM products WHERE id=? AND is_active=1").bind(item.product_id).first();
+      const qty=Number(item.quantity), price=Number(item.unit_price);
+      if(!product || !(qty>0) || price<0) return fail("পণ্য, পরিমাণ বা মূল্য সঠিক নয়।");
+      const st=await stockFor(env,product.id);
+      if(["sale","purchase_return"].includes(b.kind) && st.qty<qty) return fail(product.name+" এর পর্যাপ্ত স্টক নেই। বর্তমান স্টক: "+st.qty);
+      const cost=b.kind==="purchase"?price:st.avg;
+      const amount=money(qty*price); subtotal+=amount;
+      if(b.kind==="sale") cogs+=qty*st.avg;
+      rows.push({id:id(),product_id:product.id,quantity:qty,unit_price:price,unit_cost:cost,line_total:amount});
+      const isIn=["purchase","sales_return"].includes(b.kind);
+      stockRows.push({product_id:product.id,qty,price,cost,isIn,condition:b.resalable===false && b.kind==="sales_return"?"damaged":"good"});
+    }
+    const discount=Number(b.discount||0), total=money(Math.max(0,subtotal-discount)), paid=Math.min(total,Math.max(0,Number(b.paid||0)));
+    const entryId=id(), stmts=[
+      env.DB.prepare("INSERT INTO business_transactions(id,transaction_no,kind,party_id,transaction_date,subtotal,discount,total,paid,payment_method,status,notes,created_by) VALUES(?,?,?,?,?,?,?,?,?,?, 'posted',?,?)")
+        .bind(txid,no,b.kind,b.party_id,date,money(subtotal),discount,total,paid,b.payment_method||"due",b.notes||null,user.id)
+    ];
+    for(const r of rows) stmts.push(env.DB.prepare("INSERT INTO transaction_items(id,transaction_id,product_id,quantity,unit_price,unit_cost,line_total) VALUES(?,?,?,?,?,?,?)").bind(r.id,txid,r.product_id,r.quantity,r.unit_price,r.unit_cost,r.line_total));
+    for(const s of stockRows) {
+      const incoming=s.isIn;
+      const qIn=incoming?s.qty:0, qOut=incoming?0:s.qty;
+      stmts.push(env.DB.prepare("INSERT INTO stock_movements(id,product_id,movement_date,movement_type,quantity_in,quantity_out,unit_cost,condition,source_transaction_id,notes) VALUES(?,?,?,?,?,?,?,?,?,?)")
+        .bind(id(),s.product_id,date,b.kind,qIn,qOut,s.cost,s.condition,txid,b.notes||null));
+    }
+    const dr=[],cr=[];
+    if(b.kind==="purchase") { dr.push(["1200","Inventory",total]); cr.push(["2100","Supplier Payable",total-paid]); if(paid) cr.push(["1000","Cash/Bank",paid]); }
+    if(b.kind==="sale") { dr.push(["1100","Cash/Receivable",total]); cr.push(["4000","Sales Revenue",total]); if(cogs) { dr.push(["5000","Cost of Goods Sold",money(cogs)]); cr.push(["1200","Inventory",money(cogs)]); } }
+    if(b.kind==="purchase_return") { dr.push(["2100","Supplier Payable",total]); cr.push(["1200","Inventory",total]); }
+    if(b.kind==="sales_return") { dr.push(["4100","Sales Returns",total]); cr.push(["1100","Receivable/Cash",total]); }
+    if(paid && b.kind==="sale") { /* receipt is reflected in transaction paid; journal cash/receivable split handled in report layer */ }
+    const sumD=money(dr.reduce((s,x)=>s+x[2],0)), sumC=money(cr.reduce((s,x)=>s+x[2],0));
+    if(Math.abs(sumD-sumC)>0.01) return fail("লেনদেনের হিসাব ভারসাম্যপূর্ণ হয়নি; সংরক্ষণ বাতিল।",500);
+    stmts.push(env.DB.prepare("INSERT INTO journal_entries(id,entry_date,source_type,source_id,memo) VALUES(?,?,?,?,?)").bind(entryId,date,b.kind,txid,no));
+    for(const x of dr) stmts.push(env.DB.prepare("INSERT INTO journal_lines(id,journal_entry_id,account_code,account_name,debit,credit,party_id) VALUES(?,?,?,?,?,?,?)").bind(id(),entryId,x[0],x[1],x[2],0,b.party_id));
+    for(const x of cr) stmts.push(env.DB.prepare("INSERT INTO journal_lines(id,journal_entry_id,account_code,account_name,debit,credit,party_id) VALUES(?,?,?,?,?,?,?)").bind(id(),entryId,x[0],x[1],0,x[2],b.party_id));
+    if(paid>0 && ["purchase","sale"].includes(b.kind)) {
+      const account=await env.DB.prepare("SELECT id FROM money_accounts WHERE account_type=? ORDER BY rowid LIMIT 1").bind(b.payment_method==="bank"?"bank":b.payment_method==="bkash"?"bkash":b.payment_method==="nagad"?"nagad":"cash").first();
+      if(account) stmts.push(env.DB.prepare("INSERT INTO money_transactions(id,account_id,transaction_date,direction,amount,category,party_id,linked_transaction_id) VALUES(?,?,?,?,?,?,?,?)").bind(id(),account.id,date,b.kind==="purchase"?"out":"in",paid,b.kind==="purchase"?"purchase_payment":"sale_collection",b.party_id,txid));
+    }
+    await env.DB.batch(stmts);
+    await audit(env,user,"post",b.kind,txid,{transaction_no:no,total,paid});
+    return json({id:txid,transaction_no:no,total,paid},201);
+  }
+  if (path === "/api/expenses" && method === "GET") return json({items:(await env.DB.prepare("SELECT e.*,m.name account_name FROM expenses e LEFT JOIN money_accounts m ON m.id=e.money_account_id ORDER BY expense_date DESC LIMIT 300").all()).results});
+  if (path === "/api/expenses" && method === "POST") {
+    const b=await readBody(request); if(!b?.category || !(Number(b.amount)>0)) return fail("খরচের খাত ও সঠিক পরিমাণ দিন।");
+    const eid=id(), date=b.expense_date||today(), amount=money(b.amount), je=id();
+    const stmts=[env.DB.prepare("INSERT INTO expenses(id,expense_date,category,description,amount,money_account_id,paid_to) VALUES(?,?,?,?,?,?,?)").bind(eid,date,b.category,b.description||null,amount,b.money_account_id||null,b.paid_to||null),
+      env.DB.prepare("INSERT INTO journal_entries(id,entry_date,source_type,source_id,memo) VALUES(?,?,?,?,?)").bind(je,date,"expense",eid,b.category)];
+    stmts.push(env.DB.prepare("INSERT INTO journal_lines(id,journal_entry_id,account_code,account_name,debit,credit) VALUES(?,?,?, ?,?,0)").bind(id(),je,"6000",b.category,amount));
+    stmts.push(env.DB.prepare("INSERT INTO journal_lines(id,journal_entry_id,account_code,account_name,debit,credit) VALUES(?,?,?, ?,0,?)").bind(id(),je,"1000","Cash/Bank",amount));
+    if(b.money_account_id) stmts.push(env.DB.prepare("INSERT INTO money_transactions(id,account_id,transaction_date,direction,amount,category,notes) VALUES(?,?,?,'out',?,?,?)").bind(id(),b.money_account_id,date,amount,b.category,b.description||null));
+    await env.DB.batch(stmts); await audit(env,user,"create","expense",eid,b); return json({id:eid},201);
+  }
+  if (path === "/api/stock" && method === "GET") {
+    const items=(await env.DB.prepare("SELECT p.id,p.name,p.sku,p.unit,p.reorder_level,COALESCE(SUM(CASE WHEN s.condition='good' THEN s.quantity_in-s.quantity_out ELSE 0 END),0) quantity,COALESCE(SUM(CASE WHEN s.condition='good' THEN (s.quantity_in-s.quantity_out)*s.unit_cost ELSE 0 END),0) value,COALESCE(SUM(CASE WHEN s.condition='damaged' THEN s.quantity_in-s.quantity_out ELSE 0 END),0) damaged,COALESCE(SUM(CASE WHEN s.condition='expired' THEN s.quantity_in-s.quantity_out ELSE 0 END),0) expired FROM products p LEFT JOIN stock_movements s ON s.product_id=p.id WHERE p.is_active=1 GROUP BY p.id ORDER BY p.name").all()).results;
+    return json({items});
+  }
+  if (path === "/api/capital" && method === "GET") return json({items:(await env.DB.prepare("SELECT c.*,p.name provider_name FROM capital_movements c JOIN parties p ON p.id=c.provider_id ORDER BY movement_date DESC").all()).results});
+  if (path === "/api/capital" && method === "POST") {
+    const b=await readBody(request); if(!b?.provider_id || !(Number(b.amount)>0) || !["capital_in","capital_return","profit_share"].includes(b.movement_type)) return fail("পুঁজির তথ্য সঠিকভাবে দিন।");
+    const cid=id(), date=b.movement_date||today();
+    await env.DB.prepare("INSERT INTO capital_movements(id,provider_id,movement_date,movement_type,amount,money_account_id,agreement_note) VALUES(?,?,?,?,?,?,?)").bind(cid,b.provider_id,date,b.movement_type,Number(b.amount),b.money_account_id||null,b.agreement_note||null).run();
+    await audit(env,user,"create","capital_movement",cid,b); return json({id:cid},201);
+  }
+  if (path === "/api/commissions" && method === "GET") return json({items:(await env.DB.prepare("SELECT c.*,p.name sr_name FROM sr_commissions c JOIN parties p ON p.id=c.sr_party_id ORDER BY earned_date DESC").all()).results});
+  if (path === "/api/commissions" && method === "POST") {
+    const b=await readBody(request); if(!b?.sr_party_id || !(Number(b.sales_base)>=0) || !(Number(b.rate_percent)>=0)) return fail("S/R ও কমিশনের তথ্য দিন।");
+    const cid=id(), earned=money(Number(b.sales_base)*Number(b.rate_percent)/100);
+    await env.DB.prepare("INSERT INTO sr_commissions(id,sr_party_id,earned_date,sales_base,rate_percent,earned_amount,paid_amount,status,notes) VALUES(?,?,?,?,?,?,0,'earned',?)").bind(cid,b.earned_date||today(),b.sr_party_id,Number(b.sales_base),Number(b.rate_percent),earned,b.notes||null).run();
+    return json({id:cid,earned_amount:earned},201);
+  }
+  if (path === "/api/reports" && method === "GET") {
+    const [rev,cogs,exp,stock,receivable,payable,cash]=await Promise.all([
+      env.DB.prepare("SELECT COALESCE(SUM(total),0) v FROM business_transactions WHERE kind='sale' AND status='posted'").first(),
+      env.DB.prepare("SELECT COALESCE(SUM(debit),0) v FROM journal_lines WHERE account_code='5000'").first(),
+      env.DB.prepare("SELECT COALESCE(SUM(amount),0) v FROM expenses").first(),
+      env.DB.prepare("SELECT COALESCE(SUM((quantity_in-quantity_out)*unit_cost),0) v FROM stock_movements WHERE condition='good'").first(),
+      env.DB.prepare("SELECT COALESCE(SUM(total-paid),0) v FROM business_transactions WHERE kind='sale' AND status='posted'").first(),
+      env.DB.prepare("SELECT COALESCE(SUM(total-paid),0) v FROM business_transactions WHERE kind='purchase' AND status='posted'").first(),
+      env.DB.prepare("SELECT COALESCE(SUM(CASE direction WHEN 'in' THEN amount WHEN 'transfer_in' THEN amount ELSE -amount END),0) v FROM money_transactions").first()
+    ]);
+    const revenue=Number(rev.v), cost=Number(cogs.v), expenses=Number(exp.v);
+    return json({revenue,cost_of_goods_sold:cost,gross_profit:money(revenue-cost),expenses,net_profit:money(revenue-cost-expenses),stock_value:Number(stock.v),receivables:Number(receivable.v),supplier_payables:Number(payable.v),cash_movement:Number(cash.v)});
+  }
+  if (path === "/api/transactions" && method === "DELETE") {
+    if(user.role!=="owner") return fail("শুধু Owner বাতিল করতে পারবেন।",403);
+    const txid=url.searchParams.get("id"); if(!txid) return fail("লেনদেনের ID দিন।");
+    return fail("Posted transaction সরাসরি delete করা যাবে না; reversal workflow পরের migration-এ যোগ করতে হবে।",409);
+  }
+  return fail("API route পাওয়া যায়নি।",404);
+}
+export default {
+  async fetch(request, env) {
+    const url=new URL(request.url);
+    if(url.pathname.startsWith("/api/")) {
+      try { return await handleApi(request,env); }
+      catch(e) { return json({error:"সার্ভার ত্রুটি হয়েছে।",detail:env.ENVIRONMENT==="development"?String(e):undefined},500); }
+    }
+    return env.ASSETS.fetch(request);
+  }
+};
