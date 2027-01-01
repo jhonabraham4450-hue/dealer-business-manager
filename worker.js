@@ -360,7 +360,7 @@ async function handleApi(request, env) {
     const from=url.searchParams.get("from"), to=url.searchParams.get("to");
     const dateClause=from&&to?" AND transaction_date BETWEEN ? AND ?":"";
     const binds=from&&to?[from,to]:[];
-    const [rev,returns,cogs,expenses,commission,damage,otherIncome,stock,receivable,payable,commissionDue,capital,cashRows]=await Promise.all([
+    const [rev,returns,cogs,expenses,commission,damage,otherIncome,stock,receivable,payable,commissionDue,capital,cashRows,accountBalances]=await Promise.all([
       env.DB.prepare("SELECT COALESCE(SUM(total),0) v FROM business_transactions WHERE kind='sale' AND status='posted'"+dateClause).bind(...binds).first(),
       env.DB.prepare("SELECT COALESCE(SUM(total),0) v FROM business_transactions WHERE kind='sales_return' AND status='posted'"+dateClause).bind(...binds).first(),
       env.DB.prepare("SELECT COALESCE(SUM(jl.debit-jl.credit),0) v FROM journal_lines jl JOIN journal_entries je ON je.id=jl.journal_entry_id WHERE jl.account_code='5000'"+(from&&to?" AND je.entry_date BETWEEN ? AND ?":"")).bind(...binds).first(),
@@ -373,14 +373,20 @@ async function handleApi(request, env) {
       env.DB.prepare("SELECT COALESCE(SUM(CASE WHEN kind='purchase' THEN total-paid WHEN kind='purchase_return' THEN -(total-paid) ELSE 0 END),0) v FROM business_transactions WHERE kind IN ('purchase','purchase_return') AND status='posted'").first(),
       env.DB.prepare("SELECT COALESCE(SUM(earned_amount-paid_amount),0) v FROM sr_commissions WHERE status IN ('earned','part_paid')").first(),
       env.DB.prepare("SELECT COALESCE(SUM(CASE movement_type WHEN 'capital_in' THEN amount WHEN 'capital_return' THEN -amount ELSE 0 END),0) v FROM capital_movements").first(),
-      env.DB.prepare("SELECT a.account_type,a.opening_balance+COALESCE(SUM(CASE WHEN m.direction IN ('in','transfer_in') THEN m.amount ELSE -m.amount END),0) balance FROM money_accounts a LEFT JOIN money_transactions m ON m.account_id=a.id WHERE a.is_active=1 GROUP BY a.id").all()
+      env.DB.prepare("SELECT a.account_type,a.opening_balance+COALESCE(SUM(CASE WHEN m.direction IN ('in','transfer_in') THEN m.amount ELSE -m.amount END),0) balance FROM money_accounts a LEFT JOIN money_transactions m ON m.account_id=a.id WHERE a.is_active=1 GROUP BY a.id").all(),
+      env.DB.prepare("SELECT account_code,COALESCE(SUM(debit),0) debit,COALESCE(SUM(credit),0) credit FROM journal_lines GROUP BY account_code").all()
     ]);
     const revenue=money(Number(rev.v)-Number(returns.v)), cost=Number(cogs.v), operating=Number(expenses.v), comm=Number(commission.v), damageLoss=Number(damage.v), income=Number(otherIncome.v);
     const gross=money(revenue-cost), net=money(gross-operating-comm-damageLoss+income);
     const cash=money(cashRows.results.reduce((sum,a)=>sum+Number(a.balance||0),0));
-    const assets=money(cash+Number(receivable.v)+Number(stock.v));
-    const liabilities=money(Number(payable.v)+Number(commissionDue.v));
-    return json({revenue:Number(rev.v),sales_returns:Number(returns.v),net_sales:revenue,cost_of_goods_sold:cost,gross_profit:gross,expenses:operating,commission_expense:comm,damage_loss:damageLoss,other_income:income,net_profit:net,stock_value:Number(stock.v),receivables:Number(receivable.v),supplier_payables:Number(payable.v),commission_payable:Number(commissionDue.v),capital_balance:Number(capital.v),cash_bank_balance:cash,total_assets:assets,total_liabilities:liabilities,equity:money(assets-liabilities)});
+    const ledger=Object.fromEntries(accountBalances.results.map(x=>[x.account_code,{debit:Number(x.debit||0),credit:Number(x.credit||0)}]));
+    const debitBalance=code=>Math.max(0,(ledger[code]?.debit||0)-(ledger[code]?.credit||0));
+    const creditBalance=code=>Math.max(0,(ledger[code]?.credit||0)-(ledger[code]?.debit||0));
+    const ar=debitBalance("1100"), supplierAdvance=debitBalance("1300"), otherReceivable=debitBalance("1400"), capitalAdvance=debitBalance("3000");
+    const supplierPayable=creditBalance("2100"), commissionDue=creditBalance("2200"), customerAdvance=creditBalance("2300"), capitalLiability=creditBalance("3000");
+    const assets=money(cash+ar+supplierAdvance+otherReceivable+capitalAdvance+Number(stock.v));
+    const liabilities=money(supplierPayable+commissionDue+customerAdvance+capitalLiability);
+    return json({revenue:Number(rev.v),sales_returns:Number(returns.v),net_sales:revenue,cost_of_goods_sold:cost,gross_profit:gross,expenses:operating,commission_expense:comm,damage_loss:damageLoss,other_income:income,net_profit:net,stock_value:Number(stock.v),receivables:ar,supplier_advances:supplierAdvance,supplier_payables:supplierPayable,commission_payable:commissionDue,capital_balance:money(capitalLiability-capitalAdvance),cash_bank_balance:cash,total_assets:assets,total_liabilities:liabilities,equity:money(assets-liabilities)});
   }
   if (path === "/api/expiry" && method === "GET") {
     const items=(await env.DB.prepare("SELECT p.id,p.name,p.sku,p.expiry_date,COALESCE(SUM(CASE WHEN s.condition='good' THEN s.quantity_in-s.quantity_out ELSE 0 END),0) quantity FROM products p LEFT JOIN stock_movements s ON s.product_id=p.id WHERE p.is_active=1 AND p.expiry_date IS NOT NULL GROUP BY p.id ORDER BY p.expiry_date").all()).results;
