@@ -137,14 +137,19 @@ async function handleApi(request, env) {
     const b=await readBody(request);
     if(!b || !["purchase","sale","purchase_return","sales_return"].includes(b.kind) || !Array.isArray(b.items) || !b.items.length || !b.party_id) return fail("লেনদেনের ধরন, পার্টি এবং পণ্য যোগ করুন।");
     const date=b.transaction_date||today(), txid=id(), no="DBM-"+Date.now().toString(36).toUpperCase();
-    let subtotal=0, cogs=0; const rows=[], stockRows=[];
+    let subtotal=0, cogs=0, returnCogs=0; const rows=[], stockRows=[];
     for(const item of b.items) {
       const product=await env.DB.prepare("SELECT * FROM products WHERE id=? AND is_active=1").bind(item.product_id).first();
       const qty=Number(item.quantity), price=Number(item.unit_price);
       if(!product || !(qty>0) || price<0) return fail("পণ্য, পরিমাণ বা মূল্য সঠিক নয়।");
       const st=await stockFor(env,product.id);
       if(["sale","purchase_return"].includes(b.kind) && st.qty<qty) return fail(product.name+" এর পর্যাপ্ত স্টক নেই। বর্তমান স্টক: "+st.qty);
-      const cost=b.kind==="purchase"?price:st.avg;
+      let cost=b.kind==="purchase"?price:st.avg;
+      if(b.kind==="sales_return") {
+        const prior=await env.DB.prepare("SELECT ti.unit_cost FROM transaction_items ti JOIN business_transactions t ON t.id=ti.transaction_id WHERE t.kind='sale' AND ti.product_id=? ORDER BY t.transaction_date DESC,t.created_at DESC LIMIT 1").bind(product.id).first();
+        cost=Number(prior?.unit_cost||st.avg||0);
+        returnCogs+=qty*cost;
+      }
       const amount=money(qty*price); subtotal+=amount;
       if(b.kind==="sale") cogs+=qty*st.avg;
       rows.push({id:id(),product_id:product.id,quantity:qty,unit_price:price,unit_cost:cost,line_total:amount});
@@ -165,10 +170,9 @@ async function handleApi(request, env) {
     }
     const dr=[],cr=[];
     if(b.kind==="purchase") { dr.push(["1200","Inventory",total]); cr.push(["2100","Supplier Payable",total-paid]); if(paid) cr.push(["1000","Cash/Bank",paid]); }
-    if(b.kind==="sale") { dr.push(["1100","Cash/Receivable",total]); cr.push(["4000","Sales Revenue",total]); if(cogs) { dr.push(["5000","Cost of Goods Sold",money(cogs)]); cr.push(["1200","Inventory",money(cogs)]); } }
+    if(b.kind==="sale") { if(paid) dr.push(["1000","Cash/Bank",paid]); if(total-paid) dr.push(["1100","Accounts Receivable",money(total-paid)]); cr.push(["4000","Sales Revenue",total]); if(cogs) { dr.push(["5000","Cost of Goods Sold",money(cogs)]); cr.push(["1200","Inventory",money(cogs)]); } }
     if(b.kind==="purchase_return") { dr.push(["2100","Supplier Payable",total]); cr.push(["1200","Inventory",total]); }
-    if(b.kind==="sales_return") { dr.push(["4100","Sales Returns",total]); cr.push(["1100","Receivable/Cash",total]); }
-    if(paid && b.kind==="sale") { /* receipt is reflected in transaction paid; journal cash/receivable split handled in report layer */ }
+    if(b.kind==="sales_return") { dr.push(["4100","Sales Returns",total]); cr.push(["1100","Receivable/Cash",total]); if(returnCogs) { dr.push(["1200","Inventory",money(returnCogs)]); cr.push(["5000","Cost of Goods Sold",money(returnCogs)]); } }
     const sumD=money(dr.reduce((s,x)=>s+x[2],0)), sumC=money(cr.reduce((s,x)=>s+x[2],0));
     if(Math.abs(sumD-sumC)>0.01) return fail("লেনদেনের হিসাব ভারসাম্যপূর্ণ হয়নি; সংরক্ষণ বাতিল।",500);
     stmts.push(env.DB.prepare("INSERT INTO journal_entries(id,entry_date,source_type,source_id,memo) VALUES(?,?,?,?,?)").bind(entryId,date,b.kind,txid,no));
