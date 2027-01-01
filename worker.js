@@ -474,7 +474,7 @@ async function handleApi(request, env) {
   if (path === "/api/period-closings" && method === "POST") {
     if(user.role!=="owner") return fail("শুধু Owner হিসাবের সময়কাল বন্ধ করতে পারবেন।",403);
     const b=await readBody(request), type=b?.period_type, key=String(b?.period_key||"");
-    const valid=type==="month"?/^\\d{4}-(0[1-9]|1[0-2])$/.test(key):type==="year"?/^\\d{4}$/.test(key):false;
+    const valid=type==="month"?/^\d{4}-(0[1-9]|1[0-2])$/.test(key):type==="year"?/^\d{4}$/.test(key):false;
     if(!valid) return fail("মাস YYYY-MM অথবা বছর YYYY ফরম্যাটে দিন।");
     if(key>=today().slice(0,type==="month"?7:4)) return fail("চলতি বা ভবিষ্যৎ সময়কাল বন্ধ করা যাবে না।");
     try { const cid=id(); await env.DB.prepare("INSERT INTO period_closings(id,period_type,period_key,closed_by,notes) VALUES(?,?,?,?,?)").bind(cid,type,key,user.id,b.notes||null).run(); await audit(env,user,"close","accounting_period",cid,{period_type:type,period_key:key,notes:b.notes||null}); return json({id:cid,period_key:key},201); }
