@@ -388,6 +388,7 @@ async function handleApi(request, env) {
     const amount=money(qty*st.avg), sid=id(), je=id(), date=b.movement_date||today(), title=b.movement_type==="damage"?"Damage Loss":"Expiry Loss";
     await env.DB.batch([
       env.DB.prepare("INSERT INTO stock_movements(id,product_id,movement_date,movement_type,quantity_out,unit_cost,condition,notes) VALUES(?,?,?,?,?,?,?,?)").bind(sid,b.product_id,date,b.movement_type,qty,st.avg,"good",b.notes||null),
+      env.DB.prepare("INSERT INTO stock_movements(id,product_id,movement_date,movement_type,quantity_in,unit_cost,condition,notes) VALUES(?,?,?,?,?,?,?,?)").bind(id(),b.product_id,date,b.movement_type,qty,st.avg,b.movement_type==="expiry"?"expired":"damaged",b.notes||null),
       env.DB.prepare("INSERT INTO journal_entries(id,entry_date,source_type,source_id,memo) VALUES(?,?,?,?,?)").bind(je,date,b.movement_type,sid,(product?.name||"Product")+" "+title),
       env.DB.prepare("INSERT INTO journal_lines(id,journal_entry_id,account_code,account_name,debit,credit,product_id) VALUES(?,?,?,?,?,?,?)").bind(id(),je,"5200",title,amount,0,b.product_id),
       env.DB.prepare("INSERT INTO journal_lines(id,journal_entry_id,account_code,account_name,debit,credit,product_id) VALUES(?,?,?,?,?,?,?)").bind(id(),je,"1200","Inventory",0,amount,b.product_id)
