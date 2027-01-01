@@ -1,20 +1,41 @@
-# Database foundation (Cloudflare D1)
+# Database and accounting implementation
 
-Run db/schema.sql against a NEW D1 database created only for Dealer Business Manager. Never point this project at SmartTools BD databases.
+Apply the initial schema from `db/schema.sql` and then `db/migrations/0002_auth_and_operations.sql` to the isolated D1 database `dealer-business-manager-db`.
 
-The schema separates parties, products, purchase/sales documents, stock movements, cash/bank movements, capital provider movements, S/R commissions, expenses, journal entries and audit history.
+## Runtime binding
+- Worker binding variable: `DB`
+- Database name: `dealer-business-manager-db`
+- Worker routes API calls under `/api/*`; static assets are served through `ASSETS`.
 
-Important implementation requirements:
-- Post each business transaction and its stock/journal effects atomically in a D1 batch.
-- Do not accept client-computed balances as authoritative; calculate from posted ledger rows.
-- Enforce balanced journal entries (sum debit = sum credit) in the API before posting.
-- Sale: reduce good stock and recognize COGS at the inventory cost method selected for the project.
-- Sales return: reverse revenue/receivable and COGS; return to good stock only after inspection, otherwise damaged stock.
-- Purchase return: reduce inventory and supplier payable/cash.
-- Damage/expiry write-off: reduce sellable stock and debit loss at cost.
-- Capital received is not revenue; capital return is not operating expense.
-- S/R commission is expensed when earned; later payment reduces commission payable, not expense again.
-- Use server-side authentication and authorization before exposing any business data.
-- Add migration/versioning before production use.
+## Implemented posting logic
+- Each purchase/sale/return posts its transaction, item rows, stock movements and journal entry in one D1 batch.
+- Stock availability is checked before posting. Current cost method is weighted average.
+- Purchase discount is allocated across received stock cost.
+- Sale reduces good stock and posts COGS.
+- Sales return restores stock and reverses COGS; the user can mark returned stock damaged.
+- Purchase return reduces inventory and supplier balance.
+- Damage/expiry write-off reduces good stock and posts a loss.
+- Supplier payment and dealer collection update the invoice's paid amount and money account.
+- Cash/bank transfers create matching transfer-out and transfer-in rows.
+- Capital movements use a separate capital ledger, not sales revenue.
+- S/R commission is expensed when earned; payment debits commission payable.
+- Expense and other-income postings create matching journal and money rows.
 
-This is the database design foundation, not a deployed or production-ready accounting API.
+## Authentication
+- First owner account can be created only while app_users is empty.
+- Passwords are PBKDF2-SHA256 salted hashes.
+- Session tokens are stored as SHA-256 hashes and sent in HttpOnly, Secure, SameSite=Strict cookies.
+- All business API routes require a valid session.
+
+## Reports
+- P&L summary supports current month/year date filters.
+- Balance sheet snapshot includes cash/bank, receivables, good stock, supplier payables and commission payable.
+- Party ledger endpoint returns that party's transactions, capital and commission records.
+- JSON export excludes password hashes and auth session tokens.
+
+## Remaining safeguards before real-money production
+- Add transaction reversal/credit-note workflow and immutable period close.
+- Improve concurrent stock validation for simultaneous posting.
+- Reconcile party opening balances and capital-provider classification (liability/equity) against signed agreements.
+- Complete multi-line invoice entry, role-based staff access, restore/import validation and full audit UI.
+- Validate every scenario against real invoices and actual bank/cash statements before live use.
