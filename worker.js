@@ -513,6 +513,43 @@ async function handleApi(request, env) {
     for(const name of names) data.tables[name]=(await env.DB.prepare("SELECT * FROM "+name).all()).results;
     return json(data,200,{"content-disposition":"attachment; filename=dealer-business-manager-backup.json"});
   }
+  if (path === "/api/transactions/reverse" && method === "POST") {
+    if(user.role!=="owner") return fail("শুধু Owner চালান বাতিল করতে পারবেন।",403);
+    const b=await readBody(request), tx=await env.DB.prepare("SELECT * FROM business_transactions WHERE id=? AND status='posted'").bind(b?.id||"").first();
+    if(!tx) return fail("চালান পাওয়া যায়নি বা আগে বাতিল হয়েছে।",404);
+    if(!["purchase","sale"].includes(tx.kind)) return fail("এই স্ক্রিন থেকে শুধু ক্রয় বা বিক্রয় চালান বাতিল করা যাবে।",409);
+    if(Number(tx.paid)!==0) return fail("এই চালানে পেমেন্ট আছে। আগে পেমেন্ট/রিফান্ড সমন্বয় প্রয়োজন; নিরাপত্তার জন্য বাতিল করা হয়নি।",409);
+    const date=today();
+    if(await isPeriodClosed(env,date)) return fail("আজকের হিসাবের সময়কাল বন্ধ; Reversal করা যাবে না।",409);
+    const items=(await env.DB.prepare("SELECT * FROM transaction_items WHERE transaction_id=?").bind(tx.id).all()).results;
+    if(!items.length) return fail("চালানের পণ্যের তথ্য পাওয়া যায়নি।",409);
+    const priorReturns=await env.DB.prepare("SELECT COUNT(*) n FROM business_transactions r JOIN transaction_items ri ON ri.transaction_id=r.id WHERE r.party_id=? AND r.kind IN ('sales_return','purchase_return') AND r.status='posted' AND r.transaction_date>=? AND ri.product_id IN (SELECT product_id FROM transaction_items WHERE transaction_id=?)").bind(tx.party_id,tx.transaction_date,tx.id).first();
+    if(Number(priorReturns?.n||0)>0) return fail("এই পার্টি/পণ্যে রিটার্ন রেকর্ড আছে। আগে হিসাব মিলিয়ে আলাদা সমন্বয় প্রয়োজন।",409);
+    const movements=(await env.DB.prepare("SELECT * FROM stock_movements WHERE source_transaction_id=? AND condition='good'").bind(tx.id).all()).results;
+    if(!movements.length) return fail("চালানের মূল Stock Movement পাওয়া যায়নি; বাতিল করা হয়নি।",409);
+    if(tx.kind==="purchase") {
+      for(const mv of movements) {
+        const current=await env.DB.prepare("SELECT COALESCE(SUM(quantity_in-quantity_out),0) qty FROM stock_movements WHERE product_id=? AND condition='good'").bind(mv.product_id).first();
+        const remove=Number(mv.quantity_in)-Number(mv.quantity_out);
+        if(remove>0 && Number(current.qty)<remove) return fail("এই ক্রয়ের পণ্য থেকে কিছু স্টক ইতিমধ্যে বিক্রি/ব্যবহার হয়েছে। নিরাপদে বাতিল করা যাচ্ছে না।",409);
+      }
+    }
+    const entries=(await env.DB.prepare("SELECT * FROM journal_entries WHERE source_id=? AND status='posted'").bind(tx.id).all()).results;
+    if(!entries.length) return fail("চালানের Journal Entry পাওয়া যায়নি; বাতিল করা হয়নি।",409);
+    const statements=[];
+    for(const entry of entries) {
+      const lines=(await env.DB.prepare("SELECT * FROM journal_lines WHERE journal_entry_id=?").bind(entry.id).all()).results;
+      const revId=id();
+      statements.push(env.DB.prepare("UPDATE journal_entries SET status='reversed' WHERE id=?").bind(entry.id));
+      statements.push(env.DB.prepare("INSERT INTO journal_entries(id,entry_date,source_type,source_id,memo) VALUES(?,?,?,?,?)").bind(revId,date,"transaction_reversal",tx.id,"Reversal of "+tx.transaction_no));
+      for(const line of lines) statements.push(env.DB.prepare("INSERT INTO journal_lines(id,journal_entry_id,account_code,account_name,debit,credit,party_id,product_id) VALUES(?,?,?,?,?,?,?,?)").bind(id(),revId,line.account_code,line.account_name,line.credit,line.debit,line.party_id,line.product_id));
+    }
+    for(const mv of movements) statements.push(env.DB.prepare("INSERT INTO stock_movements(id,product_id,movement_date,movement_type,quantity_in,quantity_out,unit_cost,condition,source_transaction_id,notes) VALUES(?,?,?,?,?,?,?,?,?,?)").bind(id(),mv.product_id,date,"adjustment",mv.quantity_out,mv.quantity_in,mv.unit_cost,"good",tx.id,"Reversal of "+tx.transaction_no));
+    statements.push(env.DB.prepare("UPDATE business_transactions SET status='cancelled' WHERE id=?").bind(tx.id));
+    statements.push(env.DB.prepare("INSERT INTO audit_log(id,user_id,action,entity_type,entity_id,before_json,after_json) VALUES(?,?,?,?,?,?,?)").bind(id(),user.id,"reverse","business_transaction",tx.id,JSON.stringify({status:"posted"}),JSON.stringify({status:"cancelled",reversal_date:date})));
+    await env.DB.batch(statements);
+    return json({ok:true,id:tx.id,reversal_date:date});
+  }
   if (path === "/api/transactions" && method === "DELETE") {
     if(user.role!=="owner") return fail("শুধু Owner বাতিল করতে পারবেন।",403);
     const txid=url.searchParams.get("id"); if(!txid) return fail("লেনদেনের ID দিন।");
