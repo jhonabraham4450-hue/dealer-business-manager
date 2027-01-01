@@ -210,7 +210,11 @@ async function handleApi(request, env) {
       const isIn=["purchase","sales_return"].includes(b.kind);
       stockRows.push({product_id:product.id,qty,price,cost,isIn,condition:String(b.resalable)==="false" && b.kind==="sales_return"?"damaged":"good"});
     }
-    const discount=Number(b.discount||0), paidInput=Number(b.paid||0);\n    if(!Number.isFinite(discount) || discount<0 || discount>subtotal) return fail("ডিসকাউন্ট মোট পণ্যমূল্যের মধ্যে সঠিকভাবে দিন।");\n    const total=money(subtotal-discount);\n    if(!Number.isFinite(paidInput) || paidInput<0 || paidInput>total) return fail("পরিশোধের পরিমাণ মোট বিলের বেশি বা ঋণাত্মক হতে পারবে না।");\n    const paid=money(paidInput);
+    const discount=Number(b.discount||0), paidInput=Number(b.paid||0);
+    if(!Number.isFinite(discount) || discount<0 || discount>subtotal) return fail("ডিসকাউন্ট মোট পণ্যমূল্যের মধ্যে সঠিকভাবে দিন।");
+    const total=money(subtotal-discount);
+    if(!Number.isFinite(paidInput) || paidInput<0 || paidInput>total) return fail("পরিশোধের পরিমাণ মোট বিলের বেশি বা ঋণাত্মক হতে পারবে না।");
+    const paid=money(paidInput);
     if(b.kind==="purchase" && subtotal>0 && discount>0) {
       const factor=total/subtotal;
       for(const r of rows) r.unit_cost=money(r.unit_cost*factor);
