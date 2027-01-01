@@ -85,11 +85,11 @@ async function handleApi(request, env) {
   if (method === "GET" && path === "/api/dashboard") {
     const [sales, receivable, stock, expenses, purchaseDue, saleDue] = await Promise.all([
       env.DB.prepare("SELECT COALESCE(SUM(total),0) v FROM business_transactions WHERE kind='sale' AND status='posted' AND transaction_date=?").bind(today()).first(),
-      env.DB.prepare("SELECT COALESCE(SUM(CASE WHEN kind='sale' THEN total-paid WHEN kind='sales_return' THEN -(total-paid) ELSE 0 END),0) v FROM business_transactions WHERE kind IN ('sale','sales_return') AND status='posted'").first(),
+      env.DB.prepare("SELECT COALESCE(SUM(total-paid),0) v FROM business_transactions WHERE kind='sale' AND status='posted'").first(),
       env.DB.prepare("SELECT COALESCE(SUM((quantity_in-quantity_out)*unit_cost),0) v FROM stock_movements WHERE condition='good'").first(),
       env.DB.prepare("SELECT COALESCE(SUM(amount),0) v FROM expenses WHERE expense_date=?").bind(today()).first(),
       env.DB.prepare("SELECT COALESCE(SUM(CASE WHEN kind='purchase' THEN total-paid WHEN kind='purchase_return' THEN -(total-paid) ELSE 0 END),0) v FROM business_transactions WHERE kind IN ('purchase','purchase_return') AND status='posted'").first(),
-      env.DB.prepare("SELECT COALESCE(SUM(CASE WHEN kind='sale' THEN total-paid WHEN kind='sales_return' THEN -(total-paid) ELSE 0 END),0) v FROM business_transactions WHERE kind IN ('sale','sales_return') AND status='posted'").first()
+      env.DB.prepare("SELECT COALESCE(SUM(total-paid),0) v FROM business_transactions WHERE kind='sale' AND status='posted'").first()
     ]);
     return json({ today_sales: Number(sales.v), receivable: Number(saleDue.v), stock_value: Number(stock.v), today_expenses: Number(expenses.v), supplier_payable: Number(purchaseDue.v) });
   }
@@ -189,7 +189,7 @@ async function handleApi(request, env) {
     const b=await readBody(request);
     if(!b || !["purchase","sale","purchase_return","sales_return"].includes(b.kind) || !Array.isArray(b.items) || !b.items.length || !b.party_id) return fail("লেনদেনের ধরন, পার্টি এবং পণ্য যোগ করুন।");
     const date=b.transaction_date||today(), txid=id(), no="DBM-"+Date.now().toString(36).toUpperCase();
-    let subtotal=0, cogs=0, returnCogs=0; const rows=[], stockRows=[], availableByProduct=new Map();
+    let subtotal=0, cogs=0, returnCogs=0; const rows=[], stockRows=[], availableByProduct=new Map(), returnQtyByProduct=new Map();
     for(const item of b.items) {
       const product=await env.DB.prepare("SELECT * FROM products WHERE id=? AND is_active=1").bind(item.product_id).first();
       const qty=Number(item.quantity), price=Number(item.unit_price);
@@ -200,8 +200,12 @@ async function handleApi(request, env) {
       if(["sale","purchase_return"].includes(b.kind)) availableByProduct.set(product.id,available-qty);
       let cost=["purchase","purchase_return"].includes(b.kind)?price:st.avg;
       if(b.kind==="sales_return") {
-        const prior=await env.DB.prepare("SELECT ti.unit_cost FROM transaction_items ti JOIN business_transactions t ON t.id=ti.transaction_id WHERE t.kind='sale' AND ti.product_id=? ORDER BY t.transaction_date DESC,t.created_at DESC LIMIT 1").bind(product.id).first();
-        cost=Number(prior?.unit_cost||st.avg||0);
+        const sold=await env.DB.prepare("SELECT COALESCE(SUM(CASE WHEN t.kind='sale' THEN ti.quantity WHEN t.kind='sales_return' THEN -ti.quantity ELSE 0 END),0) remaining FROM transaction_items ti JOIN business_transactions t ON t.id=ti.transaction_id WHERE t.party_id=? AND t.status='posted' AND t.kind IN ('sale','sales_return') AND ti.product_id=?").bind(b.party_id,product.id).first();
+        const remaining=Number(sold?.remaining||0)-Number(returnQtyByProduct.get(product.id)||0);
+        if(qty>remaining) return fail(product.name+" ফেরত দেওয়ার পরিমাণ এই কাস্টমারের বিক্রিত অবশিষ্ট পরিমাণের বেশি। ফেরতযোগ্য: "+Math.max(0,remaining));
+        returnQtyByProduct.set(product.id,Number(returnQtyByProduct.get(product.id)||0)+qty);
+        const prior=await env.DB.prepare("SELECT CASE WHEN SUM(ti.quantity)>0 THEN SUM(ti.unit_cost*ti.quantity)/SUM(ti.quantity) ELSE 0 END unit_cost FROM transaction_items ti JOIN business_transactions t ON t.id=ti.transaction_id WHERE t.kind='sale' AND t.status='posted' AND t.party_id=? AND ti.product_id=?").bind(b.party_id,product.id).first();
+        cost=Number(prior?.unit_cost||0);
         returnCogs+=qty*cost;
       }
       const amount=money(qty*price); subtotal+=amount;
