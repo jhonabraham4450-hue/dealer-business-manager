@@ -180,19 +180,19 @@ async function handleApi(request, env) {
     const dr=[],cr=[];
     if(b.kind==="purchase") { dr.push(["1200","Inventory",total]); cr.push(["2100","Supplier Payable",total-paid]); if(paid) cr.push(["1000","Cash/Bank",paid]); }
     if(b.kind==="sale") { if(paid) dr.push(["1000","Cash/Bank",paid]); if(total-paid) dr.push(["1100","Accounts Receivable",money(total-paid)]); cr.push(["4000","Sales Revenue",total]); if(cogs) { dr.push(["5000","Cost of Goods Sold",money(cogs)]); cr.push(["1200","Inventory",money(cogs)]); } }
-    if(b.kind==="purchase_return") { dr.push(["2100","Supplier Payable",total]); cr.push(["1200","Inventory",total]); }
-    if(b.kind==="sales_return") { dr.push(["4100","Sales Returns",total]); cr.push(["1100","Receivable/Cash",total]); if(returnCogs) { dr.push([String(b.resalable)==="false"?"5200":"1200",String(b.resalable)==="false"?"Damage Loss":"Inventory",money(returnCogs)]); cr.push(["5000","Cost of Goods Sold",money(returnCogs)]); } }
+    if(b.kind==="purchase_return") { if(total-paid) dr.push(["2100","Supplier Payable",money(total-paid)]); if(paid) dr.push(["1000","Cash/Bank",paid]); cr.push(["1200","Inventory",total]); }
+    if(b.kind==="sales_return") { dr.push(["4100","Sales Returns",total]); if(paid) cr.push(["1000","Cash/Bank",paid]); if(total-paid) cr.push(["1100","Accounts Receivable",money(total-paid)]); if(returnCogs) { dr.push([String(b.resalable)==="false"?"5200":"1200",String(b.resalable)==="false"?"Damage Loss":"Inventory",money(returnCogs)]); cr.push(["5000","Cost of Goods Sold",money(returnCogs)]); } }
     const sumD=money(dr.reduce((s,x)=>s+x[2],0)), sumC=money(cr.reduce((s,x)=>s+x[2],0));
     if(Math.abs(sumD-sumC)>0.01) return fail("লেনদেনের হিসাব ভারসাম্যপূর্ণ হয়নি; সংরক্ষণ বাতিল।",500);
     stmts.push(env.DB.prepare("INSERT INTO journal_entries(id,entry_date,source_type,source_id,memo) VALUES(?,?,?,?,?)").bind(entryId,date,b.kind,txid,no));
     for(const x of dr) stmts.push(env.DB.prepare("INSERT INTO journal_lines(id,journal_entry_id,account_code,account_name,debit,credit,party_id) VALUES(?,?,?,?,?,?,?)").bind(id(),entryId,x[0],x[1],x[2],0,b.party_id));
     for(const x of cr) stmts.push(env.DB.prepare("INSERT INTO journal_lines(id,journal_entry_id,account_code,account_name,debit,credit,party_id) VALUES(?,?,?,?,?,?,?)").bind(id(),entryId,x[0],x[1],0,x[2],b.party_id));
-    if(paid>0 && ["purchase","sale"].includes(b.kind)) {
+    if(paid>0 && ["purchase","sale","purchase_return","sales_return"].includes(b.kind)) {
       if(b.payment_method==="due") return fail("পরিশোধের পরিমাণ দিলে Cash/Bank/bKash/Nagad মাধ্যম নির্বাচন করুন।");
       const accountType=b.payment_method==="bank"?"bank":b.payment_method==="bkash"?"bkash":b.payment_method==="nagad"?"nagad":"cash";
       const account=await env.DB.prepare("SELECT id FROM money_accounts WHERE account_type=? AND is_active=1 ORDER BY rowid LIMIT 1").bind(accountType).first();
       if(!account) return fail(accountType+" অ্যাকাউন্ট আগে তৈরি করুন।");
-      stmts.push(env.DB.prepare("INSERT INTO money_transactions(id,account_id,transaction_date,direction,amount,category,party_id,linked_transaction_id) VALUES(?,?,?,?,?,?,?,?)").bind(id(),account.id,date,b.kind==="purchase"?"out":"in",paid,b.kind==="purchase"?"purchase_payment":"sale_collection",b.party_id,txid));
+      stmts.push(env.DB.prepare("INSERT INTO money_transactions(id,account_id,transaction_date,direction,amount,category,party_id,linked_transaction_id) VALUES(?,?,?,?,?,?,?,?)").bind(id(),account.id,date,["purchase","sales_return"].includes(b.kind)?"out":"in",paid,b.kind==="purchase"?"purchase_payment":b.kind==="sale"?"sale_collection":b.kind==="purchase_return"?"supplier_refund":"customer_refund",b.party_id,txid));
     }
     await env.DB.batch(stmts);
     await audit(env,user,"post",b.kind,txid,{transaction_no:no,total,paid});
