@@ -16,7 +16,9 @@ Standalone Bengali-first dealer business management website for purchase, sales,
 - Cash/bank/mobile-money accounts, account transfers, later collections and supplier payments.
 - Expenses, other income, capital provider movements, S/R commission accrual and payments.
 - Stock damage/expiry write-off, expiry tracking and warranty records.
-- Party statements, monthly/yearly period P&L summaries, balance sheet snapshot and JSON export.
+- Party statements, monthly/yearly P&L summaries, balance sheet snapshot and JSON export.
+- Owner-only Recycle Bin archive/restore for products, parties, accounts and warranty records; financial transactions remain in the ledger.
+- Owner-only month/year closing with write locks on dated financial postings in closed periods.
 - Double-entry journal rows for core postings and audit log.
 
 ## Accounting rules
@@ -36,4 +38,4 @@ Standalone Bengali-first dealer business management website for purchase, sales,
 5. Create Cash and Bank accounts, then add suppliers, dealers, S/Rs and products.
 
 ## Important
-This is an actively built first functional milestone, not yet a certified accounting product. Before live financial use, test all transaction scenarios, reconcile opening balances, verify return and settlement workflows, implement transaction reversal/period lock and complete role management. Keep regular exports and backups.
+This is an actively built first functional milestone, not yet a certified accounting product. Before live financial use, complete a live D1 smoke test, reconcile opening balances, verify return and settlement workflows, and test each staff role. Posted financial transactions are not hard-deleted; a full reversal workflow and comprehensive role-permission matrix remain future work. Online Shop, Marketing SMS and Mobile Top-up are intentionally out of scope. Keep regular exports and backups.
