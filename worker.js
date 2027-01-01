@@ -85,10 +85,10 @@ async function handleApi(request, env) {
   if (method === "GET" && path === "/api/dashboard") {
     const [sales, receivable, stock, expenses, purchaseDue, saleDue] = await Promise.all([
       env.DB.prepare("SELECT COALESCE(SUM(total),0) v FROM business_transactions WHERE kind='sale' AND status='posted' AND transaction_date=?").bind(today()).first(),
-      env.DB.prepare("SELECT COALESCE(SUM(total-paid),0) v FROM business_transactions WHERE kind='sale' AND status='posted'").first(),
+      env.DB.prepare("SELECT COALESCE(SUM(CASE WHEN kind='sale' THEN total-paid WHEN kind='sales_return' THEN -(total-paid) ELSE 0 END),0) v FROM business_transactions WHERE kind IN ('sale','sales_return') AND status='posted'").first(),
       env.DB.prepare("SELECT COALESCE(SUM((quantity_in-quantity_out)*unit_cost),0) v FROM stock_movements WHERE condition='good'").first(),
       env.DB.prepare("SELECT COALESCE(SUM(amount),0) v FROM expenses WHERE expense_date=?").bind(today()).first(),
-      env.DB.prepare("SELECT COALESCE(SUM(total-paid),0) v FROM business_transactions WHERE kind='purchase' AND status='posted'").first(),
+      env.DB.prepare("SELECT COALESCE(SUM(CASE WHEN kind='purchase' THEN total-paid WHEN kind='purchase_return' THEN -(total-paid) ELSE 0 END),0) v FROM business_transactions WHERE kind IN ('purchase','purchase_return') AND status='posted'").first(),
       env.DB.prepare("SELECT COALESCE(SUM(total-paid),0) v FROM business_transactions WHERE kind='sale' AND status='posted'").first()
     ]);
     return json({ today_sales: Number(sales.v), receivable: Number(saleDue.v), stock_value: Number(stock.v), today_expenses: Number(expenses.v), supplier_payable: Number(purchaseDue.v) });
