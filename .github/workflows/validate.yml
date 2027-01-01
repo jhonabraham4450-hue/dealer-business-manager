@@ -16,5 +16,7 @@ jobs:
         run: |
           node --check app.js
           node --check worker.js
+      - name: Run database schema tests
+        run: python -m unittest discover -s tests -v
       - name: Validate JSON configuration
         run: node -e "JSON.parse(require('fs').readFileSync('manifest.webmanifest','utf8')); JSON.parse(require('fs').readFileSync('wrangler.jsonc','utf8').replace(/\/\/.*$/gm,''))"
