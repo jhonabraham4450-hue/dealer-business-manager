@@ -169,6 +169,13 @@ async function handleApi(request, env) {
     }
     await audit(env,user,"create","money_account",aid,b); return json({id:aid},201);
   }
+  if (path === "/api/transaction-detail" && method === "GET") {
+    const txid=url.searchParams.get("id"); if(!txid) return fail("লেনদেন নির্বাচন করুন।");
+    const transaction=await env.DB.prepare("SELECT t.*,p.name party_name,p.phone party_phone,p.address party_address FROM business_transactions t LEFT JOIN parties p ON p.id=t.party_id WHERE t.id=?").bind(txid).first();
+    if(!transaction) return fail("লেনদেন পাওয়া যায়নি।",404);
+    const items=(await env.DB.prepare("SELECT ti.*,p.name product_name,p.sku,p.unit FROM transaction_items ti JOIN products p ON p.id=ti.product_id WHERE ti.transaction_id=? ORDER BY ti.rowid").bind(txid).all()).results;
+    return json({transaction,items});
+  }
   if (path === "/api/transactions" && method === "GET") {
     const kind=url.searchParams.get("kind");
     const q=kind?env.DB.prepare("SELECT t.*,p.name party_name FROM business_transactions t LEFT JOIN parties p ON p.id=t.party_id WHERE t.kind=? ORDER BY t.transaction_date DESC,t.created_at DESC LIMIT 300").bind(kind):env.DB.prepare("SELECT t.*,p.name party_name FROM business_transactions t LEFT JOIN parties p ON p.id=t.party_id ORDER BY t.transaction_date DESC,t.created_at DESC LIMIT 300");
