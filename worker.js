@@ -511,7 +511,7 @@ async function handleApi(request, env) {
     if(user.role!=="owner") return fail("শুধু Owner Backup Restore করতে পারবেন।",403);
     if(Number(request.headers.get("content-length")||0)>5*1024*1024) return fail("Backup ফাইল ৫ MB-এর মধ্যে হতে হবে।",413);
     const payload=await readBody(request), tables=payload?.tables;
-    if(!tables||typeof tables!=="object"||Array.isArray(tables)) return fail("সঠিক JSON Backup দিন।");
+    if(payload?.database!=="dealer-business-manager-db"||!tables||typeof tables!=="object"||Array.isArray(tables)) return fail("Dealer Business Manager-এর সঠিক JSON Backup দিন।");
     const names=["parties","products","money_accounts","business_transactions","transaction_items","stock_movements","money_transactions","capital_movements","sr_commissions","expenses","journal_entries","journal_lines","other_income","warranty_records","app_settings","audit_log","deleted_records","period_closings","notifications"];
     let total=0;
     for(const name of names){const rows=tables[name]===undefined?[]:tables[name];if(!Array.isArray(rows))return fail("Backup table format সঠিক নয়: "+name);total+=rows.length;if(total>1000)return fail("একবারে সর্বোচ্চ ১০০০টি রেকর্ড Restore করা যাবে।",413);}
@@ -552,11 +552,17 @@ async function handleApi(request, env) {
     if(Number(priorReturns?.n||0)>0) return fail("এই পার্টি/পণ্যে রিটার্ন রেকর্ড আছে। আগে হিসাব মিলিয়ে আলাদা সমন্বয় প্রয়োজন।",409);
     const movements=(await env.DB.prepare("SELECT * FROM stock_movements WHERE source_transaction_id=? AND condition='good'").bind(tx.id).all()).results;
     if(!movements.length) return fail("চালানের মূল Stock Movement পাওয়া যায়নি; বাতিল করা হয়নি।",409);
+    const productIds=[...new Set(movements.map(m=>m.product_id))];
+    for(const productId of productIds) {
+      const later=await env.DB.prepare("SELECT COUNT(*) n FROM stock_movements WHERE product_id=? AND condition='good' AND movement_date>? AND source_transaction_id IS NOT NULL AND source_transaction_id<>?").bind(productId,tx.transaction_date,tx.id).first();
+      if(Number(later?.n||0)>0) return fail("এই চালানের পর একই পণ্যে নতুন স্টক লেনদেন হয়েছে। ভুল স্টক/গড় ক্রয়মূল্য এড়াতে আগে হিসাব মিলিয়ে নিন; Reversal করা হয়নি।",409);
+    }
     if(tx.kind==="purchase") {
-      for(const mv of movements) {
-        const current=await env.DB.prepare("SELECT COALESCE(SUM(quantity_in-quantity_out),0) qty FROM stock_movements WHERE product_id=? AND condition='good'").bind(mv.product_id).first();
-        const remove=Number(mv.quantity_in)-Number(mv.quantity_out);
-        if(remove>0 && Number(current.qty)<remove) return fail("এই ক্রয়ের পণ্য থেকে কিছু স্টক ইতিমধ্যে বিক্রি/ব্যবহার হয়েছে। নিরাপদে বাতিল করা যাচ্ছে না।",409);
+      const totals=new Map();
+      for(const mv of movements) totals.set(mv.product_id,(totals.get(mv.product_id)||0)+Number(mv.quantity_in)-Number(mv.quantity_out));
+      for(const [productId,remove] of totals) {
+        const current=await env.DB.prepare("SELECT COALESCE(SUM(quantity_in-quantity_out),0) qty FROM stock_movements WHERE product_id=? AND condition='good'").bind(productId).first();
+        if(remove>0 && Number(current.qty)<remove) return fail("এই ক্রয়ের পণ্যের পর্যাপ্ত ভালো স্টক নেই। নিরাপদে বাতিল করা যাচ্ছে না।",409);
       }
     }
     const entries=(await env.DB.prepare("SELECT * FROM journal_entries WHERE source_id=? AND status='posted'").bind(tx.id).all()).results;
