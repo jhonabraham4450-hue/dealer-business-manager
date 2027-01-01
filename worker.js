@@ -93,6 +93,33 @@ async function handleApi(request, env) {
     ]);
     return json({ today_sales: Number(sales.v), receivable: Number(saleDue.v), stock_value: Number(stock.v), today_expenses: Number(expenses.v), supplier_payable: Number(purchaseDue.v) });
   }
+  if (path === "/api/settings" && method === "GET") {
+    const rows=(await env.DB.prepare("SELECT setting_key,setting_value FROM app_settings ORDER BY setting_key").all()).results;
+    return json({settings:Object.fromEntries(rows.map(x=>[x.setting_key,x.setting_value]))});
+  }
+  if (path === "/api/settings" && method === "POST") {
+    if(user.role!=="owner") return fail("শুধু Owner ব্যবসার সেটিংস পরিবর্তন করতে পারবেন।",403);
+    const b=await readBody(request), allowed=["business_name","owner_name","phone","address","currency","fiscal_year_start"];
+    if(!b || Object.keys(b).some(k=>!allowed.includes(k))) return fail("সেটিংসের তথ্য সঠিক নয়।");
+    const stmts=Object.entries(b).map(([k,v])=>env.DB.prepare("INSERT INTO app_settings(setting_key,setting_value,updated_at) VALUES(?,?,CURRENT_TIMESTAMP) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value,updated_at=CURRENT_TIMESTAMP").bind(k,String(v??"").trim()));
+    if(stmts.length) await env.DB.batch(stmts);
+    await audit(env,user,"update","settings","business",b);
+    return json({ok:true});
+  }
+  if (path === "/api/users" && method === "GET") {
+    if(user.role!=="owner") return fail("শুধু Owner ইউজার তালিকা দেখতে পারবেন।",403);
+    return json({items:(await env.DB.prepare("SELECT id,name,email,role,is_active,created_at FROM app_users ORDER BY created_at").all()).results});
+  }
+  if (path === "/api/users" && method === "POST") {
+    if(user.role!=="owner") return fail("শুধু Owner নতুন ইউজার তৈরি করতে পারবেন।",403);
+    const b=await readBody(request);
+    if(!b?.name?.trim() || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(b.email||"") || (b.password||"").length<10 || !["manager","staff","viewer"].includes(b.role)) return fail("নাম, সঠিক ইমেইল, কমপক্ষে ১০ অক্ষরের পাসওয়ার্ড ও Role দিন।");
+    const {hash,salt}=await passwordHash(b.password),uid=id();
+    try { await env.DB.prepare("INSERT INTO app_users(id,name,email,password_hash,role) VALUES(?,?,?,?,?)").bind(uid,b.name.trim(),b.email.toLowerCase(),salt+":"+hash,b.role).run(); }
+    catch { return fail("এই ইমেইল আগে থেকেই ব্যবহার করা হয়েছে।"); }
+    await audit(env,user,"create","user",uid,{name:b.name,email:b.email,role:b.role});
+    return json({id:uid},201);
+  }
   if (path === "/api/parties" && method === "GET") {
     const type = url.searchParams.get("type");
     const q = type ? env.DB.prepare("SELECT * FROM parties WHERE is_active=1 AND party_type=? ORDER BY name").bind(type) : env.DB.prepare("SELECT * FROM parties WHERE is_active=1 ORDER BY name");
