@@ -179,8 +179,11 @@ async function handleApi(request, env) {
     for(const x of dr) stmts.push(env.DB.prepare("INSERT INTO journal_lines(id,journal_entry_id,account_code,account_name,debit,credit,party_id) VALUES(?,?,?,?,?,?,?)").bind(id(),entryId,x[0],x[1],x[2],0,b.party_id));
     for(const x of cr) stmts.push(env.DB.prepare("INSERT INTO journal_lines(id,journal_entry_id,account_code,account_name,debit,credit,party_id) VALUES(?,?,?,?,?,?,?)").bind(id(),entryId,x[0],x[1],0,x[2],b.party_id));
     if(paid>0 && ["purchase","sale"].includes(b.kind)) {
-      const account=await env.DB.prepare("SELECT id FROM money_accounts WHERE account_type=? ORDER BY rowid LIMIT 1").bind(b.payment_method==="bank"?"bank":b.payment_method==="bkash"?"bkash":b.payment_method==="nagad"?"nagad":"cash").first();
-      if(account) stmts.push(env.DB.prepare("INSERT INTO money_transactions(id,account_id,transaction_date,direction,amount,category,party_id,linked_transaction_id) VALUES(?,?,?,?,?,?,?,?)").bind(id(),account.id,date,b.kind==="purchase"?"out":"in",paid,b.kind==="purchase"?"purchase_payment":"sale_collection",b.party_id,txid));
+      if(b.payment_method==="due") return fail("পরিশোধের পরিমাণ দিলে Cash/Bank/bKash/Nagad মাধ্যম নির্বাচন করুন।");
+      const accountType=b.payment_method==="bank"?"bank":b.payment_method==="bkash"?"bkash":b.payment_method==="nagad"?"nagad":"cash";
+      const account=await env.DB.prepare("SELECT id FROM money_accounts WHERE account_type=? AND is_active=1 ORDER BY rowid LIMIT 1").bind(accountType).first();
+      if(!account) return fail(accountType+" অ্যাকাউন্ট আগে তৈরি করুন।");
+      stmts.push(env.DB.prepare("INSERT INTO money_transactions(id,account_id,transaction_date,direction,amount,category,party_id,linked_transaction_id) VALUES(?,?,?,?,?,?,?,?)").bind(id(),account.id,date,b.kind==="purchase"?"out":"in",paid,b.kind==="purchase"?"purchase_payment":"sale_collection",b.party_id,txid));
     }
     await env.DB.batch(stmts);
     await audit(env,user,"post",b.kind,txid,{transaction_no:no,total,paid});
@@ -213,7 +216,7 @@ async function handleApi(request, env) {
   }
   if (path === "/api/expenses" && method === "GET") return json({items:(await env.DB.prepare("SELECT e.*,m.name account_name FROM expenses e LEFT JOIN money_accounts m ON m.id=e.money_account_id ORDER BY expense_date DESC LIMIT 300").all()).results});
   if (path === "/api/expenses" && method === "POST") {
-    const b=await readBody(request); if(!b?.category || !(Number(b.amount)>0)) return fail("খরচের খাত ও সঠিক পরিমাণ দিন।");
+    const b=await readBody(request); if(!b?.category || !(Number(b.amount)>0) || !b.money_account_id) return fail("খরচের খাত, পরিমাণ ও Cash/Bank অ্যাকাউন্ট নির্বাচন করুন।");
     const eid=id(), date=b.expense_date||today(), amount=money(b.amount), je=id();
     const stmts=[env.DB.prepare("INSERT INTO expenses(id,expense_date,category,description,amount,money_account_id,paid_to) VALUES(?,?,?,?,?,?,?)").bind(eid,date,b.category,b.description||null,amount,b.money_account_id||null,b.paid_to||null),
       env.DB.prepare("INSERT INTO journal_entries(id,entry_date,source_type,source_id,memo) VALUES(?,?,?,?,?)").bind(je,date,"expense",eid,b.category)];
@@ -228,7 +231,7 @@ async function handleApi(request, env) {
   }
   if (path === "/api/capital" && method === "GET") return json({items:(await env.DB.prepare("SELECT c.*,p.name provider_name FROM capital_movements c JOIN parties p ON p.id=c.provider_id ORDER BY movement_date DESC").all()).results});
   if (path === "/api/capital" && method === "POST") {
-    const b=await readBody(request); if(!b?.provider_id || !(Number(b.amount)>0) || !["capital_in","capital_return","profit_share"].includes(b.movement_type)) return fail("পুঁজির তথ্য সঠিকভাবে দিন।");
+    const b=await readBody(request); if(!b?.provider_id || !b.money_account_id || !(Number(b.amount)>0) || !["capital_in","capital_return","profit_share"].includes(b.movement_type)) return fail("পুঁজির তথ্য সঠিকভাবে দিন।");
     const cid=id(), date=b.movement_date||today(), je=id(), amount=money(b.amount);
     const account=b.money_account_id ? await env.DB.prepare("SELECT id FROM money_accounts WHERE id=?").bind(b.money_account_id).first() : null;
     const debitCode=b.movement_type==="capital_return"?"3000":b.movement_type==="profit_share"?"3200":"1000";
