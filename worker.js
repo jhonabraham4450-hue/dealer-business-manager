@@ -394,8 +394,10 @@ async function handleApi(request, env) {
       env.DB.prepare("INSERT INTO money_transactions(id,account_id,transaction_date,direction,amount,category,party_id,notes) VALUES(?,?,?,'out',?,'sr_commission_payment',?,?)").bind(id(),a.id,date,amount,c.sr_party_id,b.notes||null),
       env.DB.prepare("INSERT INTO journal_entries(id,entry_date,source_type,source_id,memo) VALUES(?,?,?,?,?)").bind(je,date,"commission_payment",c.id,"S/R commission paid"),
       env.DB.prepare("INSERT INTO journal_lines(id,journal_entry_id,account_code,account_name,debit,credit,party_id) VALUES(?,?,?,?,?,?,?)").bind(id(),je,"2200","S/R Commission Payable",amount,0,c.sr_party_id),
+      env.DB.prepare("INSERT INTO journal_lines(id,journal_entry_id,account_code,account_name,debit,credit) VALUES(?,?,?,?,?,?)").bind(id(),je,"2200","S/R Commission Payable",amount,0,c.sr_party_id),
       env.DB.prepare("INSERT INTO journal_lines(id,journal_entry_id,account_code,account_name,debit,credit) VALUES(?,?,?,?,?,?)").bind(id(),je,"1000","Cash/Bank",0,amount)
     ]);
+    await audit(env,user,"pay","sr_commission",c.id,{amount,payment_date:date,money_account_id:a.id,paid_total:newPaid,due_after:money(due-amount)});
     return json({ok:true,paid_amount:newPaid,due:money(due-amount)});
   }
   if (path === "/api/reports" && method === "GET") {
