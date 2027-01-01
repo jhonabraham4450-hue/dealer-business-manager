@@ -1,0 +1,18 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "dealer-business-manager",
+  "compatibility_date": "2026-12-17",
+  "observability": {
+    "enabled": true
+  },
+  "assets": {
+    "directory": "."
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "dealer-business-manager-db",
+      "database_id": "9d79cbc1-69a1-4ff2-b072-e8efd35fdccb"
+    }
+  ]
+}
