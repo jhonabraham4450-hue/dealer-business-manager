@@ -151,6 +151,7 @@ async function handleApi(request, env) {
       await audit(env,user,"create","product",pid,b); return json({id:pid},201);
     } catch(e) { return fail("পণ্য সংরক্ষণ হয়নি। SKU আগে ব্যবহৃত হয়ে থাকতে পারে।"); }
   }
+  if (path === "/api/account-statement" && method === "GET") { const accountId=url.searchParams.get("id"); if(!accountId) return fail("অ্যাকাউন্ট নির্বাচন করুন।"); const account=await env.DB.prepare("SELECT * FROM money_accounts WHERE id=? AND is_active=1").bind(accountId).first(); if(!account) return fail("অ্যাকাউন্ট পাওয়া যায়নি।",404); const rows=(await env.DB.prepare("SELECT * FROM money_transactions WHERE account_id=? ORDER BY transaction_date,created_at").bind(accountId).all()).results; return json({account,items:rows}); }
   if (path === "/api/accounts" && method === "GET") return json({items:(await env.DB.prepare("SELECT a.*,a.opening_balance+COALESCE(SUM(CASE WHEN m.direction IN ('in','transfer_in') THEN m.amount ELSE -m.amount END),0) balance FROM money_accounts a LEFT JOIN money_transactions m ON m.account_id=a.id WHERE a.is_active=1 GROUP BY a.id ORDER BY a.name").all()).results});
   if (path === "/api/accounts" && method === "POST") {
     const b=await readBody(request);
