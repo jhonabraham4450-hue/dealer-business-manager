@@ -57,6 +57,45 @@ class DatabaseSchemaTests(unittest.TestCase):
         self.assertEqual(good, 17)
         self.assertEqual(damaged, 3)
 
+    def test_weighted_average_stock_value_after_purchase_and_sale(self):
+        self.db.execute("INSERT INTO products(id,name) VALUES('p2','Weighted item')")
+        self.db.executemany(
+            """INSERT INTO stock_movements
+            (id,product_id,movement_date,movement_type,quantity_in,quantity_out,unit_cost,condition)
+            VALUES(?,?,?,?,?,?,?,?)""",
+            [
+                ("p2-open", "p2", "2027-01-01", "opening", 10, 0, 40, "good"),
+                ("p2-buy", "p2", "2027-01-02", "purchase", 10, 0, 60, "good"),
+                ("p2-sell", "p2", "2027-01-03", "sale", 0, 5, 50, "good"),
+            ],
+        )
+        quantity, value = self.db.execute(
+            """SELECT SUM(quantity_in-quantity_out),
+                      SUM((quantity_in-quantity_out)*unit_cost)
+               FROM stock_movements WHERE product_id='p2' AND condition='good'"""
+        ).fetchone()
+        self.assertEqual(quantity, 15)
+        self.assertEqual(value, 750)
+        self.assertAlmostEqual(value / quantity, 50)
+
+    def test_journal_entry_can_be_checked_for_balanced_totals(self):
+        self.db.execute(
+            "INSERT INTO journal_entries(id,entry_date,source_type) VALUES('j-balanced','2027-01-01','test')"
+        )
+        self.db.executemany(
+            """INSERT INTO journal_lines
+            (id,journal_entry_id,account_code,account_name,debit,credit)
+            VALUES(?,?,?,?,?,?)""",
+            [
+                ("debit-line", "j-balanced", "1200", "Inventory", 250, 0),
+                ("credit-line", "j-balanced", "2100", "Payable", 0, 250),
+            ],
+        )
+        debit, credit = self.db.execute(
+            "SELECT SUM(debit),SUM(credit) FROM journal_lines WHERE journal_entry_id='j-balanced'"
+        ).fetchone()
+        self.assertEqual(debit, credit)
+
     def test_journal_lines_reject_negative_or_two_sided_amounts(self):
         self.db.execute(
             "INSERT INTO journal_entries(id,entry_date,source_type) VALUES('j1','2027-01-01','test')"
