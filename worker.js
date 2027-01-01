@@ -186,6 +186,31 @@ async function handleApi(request, env) {
     await audit(env,user,"post",b.kind,txid,{transaction_no:no,total,paid});
     return json({id:txid,transaction_no:no,total,paid},201);
   }
+  if (path === "/api/transfers" && method === "POST") {
+    const b=await readBody(request); const amount=money(b?.amount);
+    if(!b?.from_account_id || !b?.to_account_id || b.from_account_id===b.to_account_id || !(amount>0)) return fail("দুটি আলাদা অ্যাকাউন্ট ও সঠিক পরিমাণ দিন।");
+    const [from,to]=await Promise.all([
+      env.DB.prepare("SELECT * FROM money_accounts WHERE id=? AND is_active=1").bind(b.from_account_id).first(),
+      env.DB.prepare("SELECT * FROM money_accounts WHERE id=? AND is_active=1").bind(b.to_account_id).first()
+    ]);
+    if(!from||!to) return fail("অ্যাকাউন্ট পাওয়া যায়নি।");
+    const tid=id(),je=id(),date=b.transaction_date||today();
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO money_transactions(id,account_id,transaction_date,direction,amount,category,reference_no,notes) VALUES(?,?,?,'transfer_out',?,'account_transfer',?,?)").bind(id(),from.id,date,amount,b.reference_no||null,b.notes||null),
+      env.DB.prepare("INSERT INTO money_transactions(id,account_id,transaction_date,direction,amount,category,reference_no,notes) VALUES(?,?,?,'transfer_in',?,'account_transfer',?,?)").bind(id(),to.id,date,amount,b.reference_no||null,b.notes||null),
+      env.DB.prepare("INSERT INTO journal_entries(id,entry_date,source_type,source_id,memo) VALUES(?,?,?,?,?)").bind(je,date,"account_transfer",tid,"Account transfer"),
+      env.DB.prepare("INSERT INTO journal_lines(id,journal_entry_id,account_code,account_name,debit,credit) VALUES(?,?,?,?,?,?)").bind(id(),je,"1000",to.name,amount,0),
+      env.DB.prepare("INSERT INTO journal_lines(id,journal_entry_id,account_code,account_name,debit,credit) VALUES(?,?,?,?,?,?)").bind(id(),je,"1000",from.name,0,amount)
+    ]);
+    await audit(env,user,"transfer","money_account",tid,b); return json({id:tid},201);
+  }
+  if (path === "/api/warranty" && method === "GET") return json({items:(await env.DB.prepare("SELECT w.*,p.name product_name,pa.name party_name FROM warranty_records w LEFT JOIN products p ON p.id=w.product_id LEFT JOIN parties pa ON pa.id=w.party_id ORDER BY end_date").all()).results});
+  if (path === "/api/warranty" && method === "POST") {
+    const b=await readBody(request); if(!b?.start_date || !b?.end_date || !b?.serial_no) return fail("Serial number এবং Warranty তারিখ দিন।");
+    const wid=id();
+    await env.DB.prepare("INSERT INTO warranty_records(id,product_id,party_id,serial_no,start_date,end_date,details) VALUES(?,?,?,?,?,?,?)").bind(wid,b.product_id||null,b.party_id||null,b.serial_no,b.start_date,b.end_date,b.details||null).run();
+    await audit(env,user,"create","warranty",wid,b); return json({id:wid},201);
+  }
   if (path === "/api/expenses" && method === "GET") return json({items:(await env.DB.prepare("SELECT e.*,m.name account_name FROM expenses e LEFT JOIN money_accounts m ON m.id=e.money_account_id ORDER BY expense_date DESC LIMIT 300").all()).results});
   if (path === "/api/expenses" && method === "POST") {
     const b=await readBody(request); if(!b?.category || !(Number(b.amount)>0)) return fail("খরচের খাত ও সঠিক পরিমাণ দিন।");
