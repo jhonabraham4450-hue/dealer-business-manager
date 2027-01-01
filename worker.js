@@ -593,7 +593,7 @@ export default {
     const url=new URL(request.url);
     if(url.pathname.startsWith("/api/")) {
       try { return await handleApi(request,env); }
-      catch(e) { return json({error:"সার্ভার ত্রুটি হয়েছে।",detail:env.ENVIRONMENT==="development"?String(e):undefined},500); }
+      catch(e) { console.error("DBM_API_ERROR", { path: url.pathname, message: String(e), stack: e?.stack || null }); return json({error:"সার্ভার ত্রুটি হয়েছে।",detail:env.ENVIRONMENT==="development"?String(e):undefined},500); }
     }
     return env.ASSETS.fetch(request);
   }
