@@ -554,7 +554,7 @@ async function handleApi(request, env) {
     if(!movements.length) return fail("চালানের মূল Stock Movement পাওয়া যায়নি; বাতিল করা হয়নি।",409);
     const productIds=[...new Set(movements.map(m=>m.product_id))];
     for(const productId of productIds) {
-      const later=await env.DB.prepare("SELECT COUNT(*) n FROM stock_movements WHERE product_id=? AND condition='good' AND movement_date>? AND source_transaction_id IS NOT NULL AND source_transaction_id<>?").bind(productId,tx.transaction_date,tx.id).first();
+      const later=await env.DB.prepare("SELECT COUNT(*) n FROM stock_movements WHERE product_id=? AND created_at>=? AND source_transaction_id<>?").bind(productId,tx.created_at,tx.id).first();
       if(Number(later?.n||0)>0) return fail("এই চালানের পর একই পণ্যে নতুন স্টক লেনদেন হয়েছে। ভুল স্টক/গড় ক্রয়মূল্য এড়াতে আগে হিসাব মিলিয়ে নিন; Reversal করা হয়নি।",409);
     }
     if(tx.kind==="purchase") {
