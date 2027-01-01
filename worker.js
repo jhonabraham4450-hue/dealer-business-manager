@@ -28,6 +28,10 @@ async function audit(env, user, action, type, entityId, after) {
   await env.DB.prepare("INSERT INTO audit_log(id,user_id,action,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)")
     .bind(id(), user?.id || null, action, type, entityId || null, after ? JSON.stringify(after) : null).run();
 }
+async function isPeriodClosed(env, date) {
+  const key=String(date||today()).slice(0,7), year=key.slice(0,4);
+  return !!(await env.DB.prepare("SELECT period_key FROM period_closings WHERE period_key IN (?,?) LIMIT 1").bind(key,year).first());
+}
 async function stockFor(env, productId) {
   const row = await env.DB.prepare("SELECT COALESCE(SUM(quantity_in-quantity_out),0) qty, COALESCE(SUM((quantity_in-quantity_out)*unit_cost),0) value FROM stock_movements WHERE product_id=? AND condition='good'").bind(productId).first();
   return { qty: Number(row?.qty || 0), value: Number(row?.value || 0), avg: Number(row?.qty || 0) > 0 ? Number(row.value) / Number(row.qty) : 0 };
@@ -218,7 +222,7 @@ async function handleApi(request, env) {
   if (path === "/api/transactions" && method === "POST") {
     const b=await readBody(request);
     if(!b || !["purchase","sale","purchase_return","sales_return"].includes(b.kind) || !Array.isArray(b.items) || !b.items.length || !b.party_id) return fail("লেনদেনের ধরন, পার্টি এবং পণ্য যোগ করুন।");
-    const date=b.transaction_date||today(), txid=id(), no="DBM-"+Date.now().toString(36).toUpperCase();
+    const date=b.transaction_date||today(); if(await isPeriodClosed(env,date)) return fail("এই তারিখের হিসাবের সময়কাল বন্ধ।",409); const txid=id(), no="DBM-"+Date.now().toString(36).toUpperCase();
     let subtotal=0, cogs=0, returnCogs=0; const rows=[], stockRows=[], availableByProduct=new Map(), returnQtyByProduct=new Map();
     for(const item of b.items) {
       const product=await env.DB.prepare("SELECT * FROM products WHERE id=? AND is_active=1").bind(item.product_id).first();
@@ -294,7 +298,7 @@ async function handleApi(request, env) {
     if(!tx||!account) return fail("লেনদেন বা অ্যাকাউন্ট পাওয়া যায়নি।",404);
     const due=money(Number(tx.total)-Number(tx.paid));
     if(amount>due) return fail("বকেয়ার চেয়ে বেশি টাকা নেওয়া/দেওয়া যাবে না।");
-    const isSale=tx.kind==="sale", isSalesReturn=tx.kind==="sales_return", je=id(), date=b.payment_date||today(), newPaid=money(Number(tx.paid)+amount);
+    const isSale=tx.kind==="sale", isSalesReturn=tx.kind==="sales_return", je=id(), date=b.payment_date||today(); if(await isPeriodClosed(env,date)) return fail("এই তারিখের হিসাবের সময়কাল বন্ধ।",409); const newPaid=money(Number(tx.paid)+amount);
     const debitCode=isSale?"1000":isSalesReturn?"2300":"2100", debitName=isSale?"Cash/Bank":isSalesReturn?"Customer Refund Payable":"Supplier Payable";
     const creditCode=isSale?"1100":"1000", creditName=isSale?"Accounts Receivable":"Cash/Bank";
     await env.DB.batch([
@@ -314,7 +318,7 @@ async function handleApi(request, env) {
       env.DB.prepare("SELECT * FROM money_accounts WHERE id=? AND is_active=1").bind(b.to_account_id).first()
     ]);
     if(!from||!to) return fail("অ্যাকাউন্ট পাওয়া যায়নি।");
-    const tid=id(),je=id(),date=b.transaction_date||today();
+    const tid=id(),je=id(),date=b.transaction_date||today(); if(await isPeriodClosed(env,date)) return fail("এই তারিখের হিসাবের সময়কাল বন্ধ।",409);
     await env.DB.batch([
       env.DB.prepare("INSERT INTO money_transactions(id,account_id,transaction_date,direction,amount,category,reference_no,notes) VALUES(?,?,?,'transfer_out',?,'account_transfer',?,?)").bind(id(),from.id,date,amount,b.reference_no||null,b.notes||null),
       env.DB.prepare("INSERT INTO money_transactions(id,account_id,transaction_date,direction,amount,category,reference_no,notes) VALUES(?,?,?,'transfer_in',?,'account_transfer',?,?)").bind(id(),to.id,date,amount,b.reference_no||null,b.notes||null),
@@ -334,7 +338,7 @@ async function handleApi(request, env) {
   if (path === "/api/expenses" && method === "GET") return json({items:(await env.DB.prepare("SELECT e.*,m.name account_name FROM expenses e LEFT JOIN money_accounts m ON m.id=e.money_account_id ORDER BY expense_date DESC LIMIT 300").all()).results});
   if (path === "/api/expenses" && method === "POST") {
     const b=await readBody(request); if(!b?.category || !(Number(b.amount)>0) || !b.money_account_id) return fail("খরচের খাত, পরিমাণ ও Cash/Bank অ্যাকাউন্ট নির্বাচন করুন।");
-    const eid=id(), date=b.expense_date||today(), amount=money(b.amount), je=id();
+    const eid=id(), date=b.expense_date||today(), amount=money(b.amount), je=id(); if(await isPeriodClosed(env,date)) return fail("এই তারিখের হিসাবের সময়কাল বন্ধ।",409);
     const stmts=[env.DB.prepare("INSERT INTO expenses(id,expense_date,category,description,amount,money_account_id,paid_to) VALUES(?,?,?,?,?,?,?)").bind(eid,date,b.category,b.description||null,amount,b.money_account_id||null,b.paid_to||null),
       env.DB.prepare("INSERT INTO journal_entries(id,entry_date,source_type,source_id,memo) VALUES(?,?,?,?,?)").bind(je,date,"expense",eid,b.category)];
     stmts.push(env.DB.prepare("INSERT INTO journal_lines(id,journal_entry_id,account_code,account_name,debit,credit) VALUES(?,?,?, ?,?,0)").bind(id(),je,"6000",b.category,amount));
@@ -353,7 +357,7 @@ async function handleApi(request, env) {
   if (path === "/api/capital" && method === "GET") return json({items:(await env.DB.prepare("SELECT c.*,p.name provider_name FROM capital_movements c JOIN parties p ON p.id=c.provider_id ORDER BY movement_date DESC").all()).results});
   if (path === "/api/capital" && method === "POST") {
     const b=await readBody(request); if(!b?.provider_id || !b.money_account_id || !(Number(b.amount)>0) || !["capital_in","capital_return","profit_share"].includes(b.movement_type)) return fail("পুঁজির তথ্য সঠিকভাবে দিন।");
-    const cid=id(), date=b.movement_date||today(), je=id(), amount=money(b.amount);
+    const cid=id(), date=b.movement_date||today(), je=id(), amount=money(b.amount); if(await isPeriodClosed(env,date)) return fail("এই তারিখের হিসাবের সময়কাল বন্ধ।",409);
     const account=b.money_account_id ? await env.DB.prepare("SELECT id FROM money_accounts WHERE id=?").bind(b.money_account_id).first() : null;
     const debitCode=b.movement_type==="capital_return"?"3000":b.movement_type==="profit_share"?"3200":"1000";
     const debitName=b.movement_type==="capital_return"?"Capital Provider Balance":b.movement_type==="profit_share"?"Profit Distribution":"Cash/Bank";
@@ -371,7 +375,7 @@ async function handleApi(request, env) {
   if (path === "/api/commissions" && method === "GET") return json({items:(await env.DB.prepare("SELECT c.*,p.name sr_name FROM sr_commissions c JOIN parties p ON p.id=c.sr_party_id ORDER BY earned_date DESC").all()).results});
   if (path === "/api/commissions" && method === "POST") {
     const b=await readBody(request); if(!b?.sr_party_id || !(Number(b.sales_base)>=0) || !(Number(b.rate_percent)>=0)) return fail("S/R ও কমিশনের তথ্য দিন।");
-    const cid=id(), earned=money(Number(b.sales_base)*Number(b.rate_percent)/100), je=id(), date=b.earned_date||today();
+    const cid=id(), earned=money(Number(b.sales_base)*Number(b.rate_percent)/100), je=id(), date=b.earned_date||today(); if(await isPeriodClosed(env,date)) return fail("এই তারিখের হিসাবের সময়কাল বন্ধ।",409);
     const stmts=[
       env.DB.prepare("INSERT INTO sr_commissions(id,sr_party_id,earned_date,sales_base,rate_percent,earned_amount,paid_amount,status,notes) VALUES(?,?,?,?,?,?,0,'earned',?)").bind(cid,b.sr_party_id,date,Number(b.sales_base),Number(b.rate_percent),earned,b.notes||null),
       env.DB.prepare("INSERT INTO journal_entries(id,entry_date,source_type,source_id,memo) VALUES(?,?,?,?,?)").bind(je,date,"sr_commission",cid,"S/R commission earned"),
@@ -388,7 +392,7 @@ async function handleApi(request, env) {
     if(!c || !a) return fail("কমিশন বা অ্যাকাউন্ট পাওয়া যায়নি।",404);
     const amount=money(b.amount), due=money(Number(c.earned_amount)-Number(c.paid_amount));
     if(amount>due) return fail("বকেয়া কমিশনের চেয়ে বেশি পরিশোধ করা যাবে না।");
-    const je=id(), date=b.payment_date||today(), newPaid=money(Number(c.paid_amount)+amount);
+    const je=id(), date=b.payment_date||today(), newPaid=money(Number(c.paid_amount)+amount); if(await isPeriodClosed(env,date)) return fail("এই তারিখের হিসাবের সময়কাল বন্ধ।",409);
     await env.DB.batch([
       env.DB.prepare("UPDATE sr_commissions SET paid_amount=?,status=? WHERE id=?").bind(newPaid,newPaid>=Number(c.earned_amount)?"paid":"part_paid",c.id),
       env.DB.prepare("INSERT INTO money_transactions(id,account_id,transaction_date,direction,amount,category,party_id,notes) VALUES(?,?,?,'out',?,'sr_commission_payment',?,?)").bind(id(),a.id,date,amount,c.sr_party_id,b.notes||null),
@@ -443,7 +447,7 @@ async function handleApi(request, env) {
     const st=await stockFor(env,b.product_id); const qty=Number(b.quantity);
     if(st.qty<qty) return fail("পর্যাপ্ত ভালো স্টক নেই।");
     const product=await env.DB.prepare("SELECT name FROM products WHERE id=?").bind(b.product_id).first();
-    const amount=money(qty*st.avg), sid=id(), je=id(), date=b.movement_date||today(), title=b.movement_type==="damage"?"Damage Loss":"Expiry Loss";
+    const amount=money(qty*st.avg), sid=id(), je=id(), date=b.movement_date||today(), title=b.movement_type==="damage"?"Damage Loss":"Expiry Loss"; if(await isPeriodClosed(env,date)) return fail("এই তারিখের হিসাবের সময়কাল বন্ধ।",409);
     await env.DB.batch([
       env.DB.prepare("INSERT INTO stock_movements(id,product_id,movement_date,movement_type,quantity_out,unit_cost,condition,notes) VALUES(?,?,?,?,?,?,?,?)").bind(sid,b.product_id,date,b.movement_type,qty,st.avg,"good",b.notes||null),
       env.DB.prepare("INSERT INTO stock_movements(id,product_id,movement_date,movement_type,quantity_in,unit_cost,condition,notes) VALUES(?,?,?,?,?,?,?,?)").bind(id(),b.product_id,date,b.movement_type,qty,st.avg,b.movement_type==="expiry"?"expired":"damaged",b.notes||null),
@@ -456,7 +460,7 @@ async function handleApi(request, env) {
   if (path === "/api/income" && method === "GET") return json({items:(await env.DB.prepare("SELECT i.*,m.name account_name FROM other_income i LEFT JOIN money_accounts m ON m.id=i.money_account_id ORDER BY income_date DESC").all()).results});
   if (path === "/api/income" && method === "POST") {
     const b=await readBody(request); if(!b?.category || !(Number(b.amount)>0) || !b.money_account_id) return fail("আয়ের খাত, পরিমাণ ও অ্যাকাউন্ট দিন।");
-    const iid=id(), je=id(), amount=money(b.amount), date=b.income_date||today();
+    const iid=id(), je=id(), amount=money(b.amount), date=b.income_date||today(); if(await isPeriodClosed(env,date)) return fail("এই তারিখের হিসাবের সময়কাল বন্ধ।",409);
     await env.DB.batch([
       env.DB.prepare("INSERT INTO other_income(id,income_date,category,description,amount,money_account_id) VALUES(?,?,?,?,?,?)").bind(iid,date,b.category,b.description||null,amount,b.money_account_id),
       env.DB.prepare("INSERT INTO money_transactions(id,account_id,transaction_date,direction,amount,category,notes) VALUES(?,?,?,'in',?,?,?)").bind(id(),b.money_account_id,date,amount,b.category,b.description||null),
@@ -465,6 +469,43 @@ async function handleApi(request, env) {
       env.DB.prepare("INSERT INTO journal_lines(id,journal_entry_id,account_code,account_name,debit,credit) VALUES(?,?,?,?,?,?)").bind(id(),je,"4200","Other Income",0,amount)
     ]);
     await audit(env,user,"create","other_income",iid,b); return json({id:iid},201);
+  }
+  if (path === "/api/period-closings" && method === "GET") return json({items:(await env.DB.prepare("SELECT c.*,u.name closed_by_name FROM period_closings c LEFT JOIN app_users u ON u.id=c.closed_by ORDER BY c.period_key DESC").all()).results});
+  if (path === "/api/period-closings" && method === "POST") {
+    if(user.role!=="owner") return fail("শুধু Owner হিসাবের সময়কাল বন্ধ করতে পারবেন।",403);
+    const b=await readBody(request), type=b?.period_type, key=String(b?.period_key||"");
+    const valid=type==="month"?/^\\d{4}-(0[1-9]|1[0-2])$/.test(key):type==="year"?/^\\d{4}$/.test(key):false;
+    if(!valid) return fail("মাস YYYY-MM অথবা বছর YYYY ফরম্যাটে দিন।");
+    if(key>=today().slice(0,type==="month"?7:4)) return fail("চলতি বা ভবিষ্যৎ সময়কাল বন্ধ করা যাবে না।");
+    try { const cid=id(); await env.DB.prepare("INSERT INTO period_closings(id,period_type,period_key,closed_by,notes) VALUES(?,?,?,?,?)").bind(cid,type,key,user.id,b.notes||null).run(); await audit(env,user,"close","accounting_period",cid,{period_type:type,period_key:key,notes:b.notes||null}); return json({id:cid,period_key:key},201); }
+    catch { return fail("এই সময়কাল আগে থেকেই বন্ধ আছে।",409); }
+  }
+  if (path === "/api/recycle-bin" && method === "GET") {
+    if(user.role!=="owner") return fail("শুধু Owner Recycle Bin দেখতে পারবেন।",403);
+    return json({items:(await env.DB.prepare("SELECT id,entity_type,entity_id,record_json,deleted_at FROM deleted_records WHERE restored_at IS NULL ORDER BY deleted_at DESC").all()).results});
+  }
+  if (path === "/api/recycle-bin/archive" && method === "POST") {
+    if(user.role!=="owner") return fail("শুধু Owner Archive করতে পারবেন।",403);
+    const b=await readBody(request), map={product:["products","is_active"],party:["parties","is_active"],account:["money_accounts","is_active"],warranty:["warranty_records","status"]}, spec=map[b?.entity_type];
+    if(!spec||!b?.entity_id) return fail("রেকর্ডের ধরন ও ID সঠিক নয়।");
+    const [table,col]=spec, row=await env.DB.prepare("SELECT * FROM "+table+" WHERE id=?").bind(b.entity_id).first();
+    if(!row) return fail("রেকর্ড পাওয়া যায়নি।",404);
+    if(col==="is_active" && Number(row.is_active)!==1) return fail("রেকর্ডটি নিষ্ক্রিয়।",409);
+    if(col==="status" && row.status==="closed") return fail("রেকর্ডটি বন্ধ।",409);
+    const did=id();
+    await env.DB.batch([env.DB.prepare("INSERT INTO deleted_records(id,entity_type,entity_id,record_json,deleted_by) VALUES(?,?,?,?,?)").bind(did,b.entity_type,b.entity_id,JSON.stringify(row),user.id),env.DB.prepare("UPDATE "+table+" SET "+col+"=? WHERE id=?").bind(col==="is_active"?0:"closed",b.entity_id)]);
+    await audit(env,user,"archive",b.entity_type,b.entity_id,{deleted_record_id:did}); return json({id:did},201);
+  }
+  if (path === "/api/recycle-bin/restore" && method === "POST") {
+    if(user.role!=="owner") return fail("শুধু Owner Restore করতে পারবেন।",403);
+    const b=await readBody(request), d=await env.DB.prepare("SELECT * FROM deleted_records WHERE id=? AND restored_at IS NULL").bind(b?.id||"").first();
+    if(!d) return fail("রেকর্ড পাওয়া যায়নি বা আগে Restore হয়েছে।",404);
+    const map={product:["products","is_active"],party:["parties","is_active"],account:["money_accounts","is_active"],warranty:["warranty_records","status"]}, spec=map[d.entity_type];
+    if(!spec) return fail("এই রেকর্ড Restore করা যাবে না।",409);
+    const [table,col]=spec, snap=JSON.parse(d.record_json), exists=await env.DB.prepare("SELECT id FROM "+table+" WHERE id=?").bind(d.entity_id).first();
+    if(!exists) return fail("মূল রেকর্ড পাওয়া যাচ্ছে না।",409);
+    await env.DB.batch([env.DB.prepare("UPDATE "+table+" SET "+col+"=? WHERE id=?").bind(col==="is_active"?1:(snap.status||"active"),d.entity_id),env.DB.prepare("UPDATE deleted_records SET restored_at=CURRENT_TIMESTAMP WHERE id=?").bind(d.id)]);
+    await audit(env,user,"restore",d.entity_type,d.entity_id,{deleted_record_id:d.id}); return json({ok:true});
   }
   if (path === "/api/backup/export" && method === "GET") {
     const names=["parties","products","business_transactions","transaction_items","stock_movements","money_accounts","money_transactions","capital_movements","sr_commissions","expenses","journal_entries","journal_lines","other_income","warranty_records","app_settings","audit_log","deleted_records","period_closings","notifications"];
