@@ -309,7 +309,7 @@ async function handleApi(request, env) {
     await env.DB.batch(stmts); await audit(env,user,"create","expense",eid,b); return json({id:eid},201);
   }
   if (path === "/api/stock" && method === "GET") {
-    const items=(await env.DB.prepare("SELECT p.id,p.name,p.sku,p.unit,p.reorder_level,COALESCE(SUM(CASE WHEN s.condition='good' THEN s.quantity_in-s.quantity_out ELSE 0 END),0) quantity,COALESCE(SUM(CASE WHEN s.condition='good' THEN (s.quantity_in-s.quantity_out)*s.unit_cost ELSE 0 END),0) value,COALESCE(SUM(CASE WHEN s.condition='damaged' THEN s.quantity_in-s.quantity_out ELSE 0 END),0) damaged,COALESCE(SUM(CASE WHEN s.condition='expired' THEN s.quantity_in-s.quantity_out ELSE 0 END),0) expired FROM products p LEFT JOIN stock_movements s ON s.product_id=p.id WHERE p.is_active=1 GROUP BY p.id ORDER BY p.name").all()).results;
+    const items=(await env.DB.prepare("SELECT p.id,p.name,p.sku,p.unit,p.reorder_level,COALESCE(SUM(CASE WHEN s.condition='good' THEN s.quantity_in-s.quantity_out ELSE 0 END),0) quantity,COALESCE(SUM(CASE WHEN s.condition='good' THEN (s.quantity_in-s.quantity_out)*s.unit_cost ELSE 0 END),0) value,COALESCE(SUM(CASE WHEN s.condition='good' THEN (s.quantity_in-s.quantity_out)*p.sale_price ELSE 0 END),0) sale_value,COALESCE(SUM(CASE WHEN s.condition='damaged' THEN s.quantity_in-s.quantity_out ELSE 0 END),0) damaged,COALESCE(SUM(CASE WHEN s.condition='expired' THEN s.quantity_in-s.quantity_out ELSE 0 END),0) expired FROM products p LEFT JOIN stock_movements s ON s.product_id=p.id WHERE p.is_active=1 GROUP BY p.id ORDER BY p.name").all()).results;
     return json({items});
   }
   if (path === "/api/stock/movements" && method === "GET") {
