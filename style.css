@@ -15,3 +15,6 @@
 .stat-card span,.stat-card small{color:#687080;font-size:12px}
 .stat-card strong{font-size:19px;color:#202632;overflow-wrap:anywhere}
 @media(max-width:600px){.invoice-line{grid-template-columns:1fr 1fr}.invoice-line label:first-child{grid-column:1/-1}.stats-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.stat-card{padding:11px}.stat-card strong{font-size:16px}}
+
+/* Multi-line invoice live totals */
+.invoice-total{display:grid;grid-template-columns:1fr auto;gap:8px 16px;align-items:center;margin-top:12px;padding:12px 14px;border:1px solid #f2d79c;border-radius:12px;background:#fff9eb;color:#49320d}.invoice-total strong{font-size:1.05rem;color:#a85b00;text-align:right}.invoice-total span{font-size:.92rem}.invoice-total strong:last-child{font-size:1.2rem;color:#7c3f00}@media(max-width:640px){.invoice-total{grid-template-columns:1fr auto;padding:10px}}
