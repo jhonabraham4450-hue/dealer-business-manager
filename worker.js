@@ -120,7 +120,7 @@ async function handleApi(request, env) {
       await audit(env,user,"create","product",pid,b); return json({id:pid},201);
     } catch(e) { return fail("পণ্য সংরক্ষণ হয়নি। SKU আগে ব্যবহৃত হয়ে থাকতে পারে।"); }
   }
-  if (path === "/api/accounts" && method === "GET") return json({items:(await env.DB.prepare("SELECT * FROM money_accounts WHERE is_active=1 ORDER BY name").all()).results});
+  if (path === "/api/accounts" && method === "GET") return json({items:(await env.DB.prepare("SELECT a.*,a.opening_balance+COALESCE(SUM(CASE WHEN m.direction IN ('in','transfer_in') THEN m.amount ELSE -m.amount END),0) balance FROM money_accounts a LEFT JOIN money_transactions m ON m.account_id=a.id WHERE a.is_active=1 GROUP BY a.id ORDER BY a.name").all()).results});
   if (path === "/api/accounts" && method === "POST") {
     const b=await readBody(request);
     if(!b?.name?.trim() || !["cash","bank","bkash","nagad","other"].includes(b.account_type)) return fail("অ্যাকাউন্টের নাম ও ধরন দিন।");
@@ -250,17 +250,63 @@ async function handleApi(request, env) {
     return json({ok:true,paid_amount:newPaid,due:money(due-amount)});
   }
   if (path === "/api/reports" && method === "GET") {
-    const [rev,cogs,exp,stock,receivable,payable,cash]=await Promise.all([
-      env.DB.prepare("SELECT COALESCE(SUM(total),0) v FROM business_transactions WHERE kind='sale' AND status='posted'").first(),
-      env.DB.prepare("SELECT COALESCE(SUM(debit),0) v FROM journal_lines WHERE account_code='5000'").first(),
-      env.DB.prepare("SELECT COALESCE(SUM(amount),0) v FROM expenses").first(),
+    const from=url.searchParams.get("from"), to=url.searchParams.get("to");
+    const dateClause=from&&to?" AND transaction_date BETWEEN ? AND ?":"";
+    const binds=from&&to?[from,to]:[];
+    const [rev,returns,cogs,expenses,commission,damage,otherIncome,stock,receivable,payable,commissionDue,capital,cashRows]=await Promise.all([
+      env.DB.prepare("SELECT COALESCE(SUM(total),0) v FROM business_transactions WHERE kind='sale' AND status='posted'"+dateClause).bind(...binds).first(),
+      env.DB.prepare("SELECT COALESCE(SUM(total),0) v FROM business_transactions WHERE kind='sales_return' AND status='posted'"+dateClause).bind(...binds).first(),
+      env.DB.prepare("SELECT COALESCE(SUM(debit-credit),0) v FROM journal_lines WHERE account_code='5000'").first(),
+      env.DB.prepare("SELECT COALESCE(SUM(amount),0) v FROM expenses WHERE 1=1"+(from&&to?" AND expense_date BETWEEN ? AND ?":"")).bind(...binds).first(),
+      env.DB.prepare("SELECT COALESCE(SUM(debit-credit),0) v FROM journal_lines WHERE account_code='6100'").first(),
+      env.DB.prepare("SELECT COALESCE(SUM(debit-credit),0) v FROM journal_lines WHERE account_code='5200'").first(),
+      env.DB.prepare("SELECT COALESCE(SUM(amount),0) v FROM other_income").first(),
       env.DB.prepare("SELECT COALESCE(SUM((quantity_in-quantity_out)*unit_cost),0) v FROM stock_movements WHERE condition='good'").first(),
       env.DB.prepare("SELECT COALESCE(SUM(total-paid),0) v FROM business_transactions WHERE kind='sale' AND status='posted'").first(),
       env.DB.prepare("SELECT COALESCE(SUM(total-paid),0) v FROM business_transactions WHERE kind='purchase' AND status='posted'").first(),
-      env.DB.prepare("SELECT COALESCE(SUM(CASE direction WHEN 'in' THEN amount WHEN 'transfer_in' THEN amount ELSE -amount END),0) v FROM money_transactions").first()
+      env.DB.prepare("SELECT COALESCE(SUM(earned_amount-paid_amount),0) v FROM sr_commissions WHERE status IN ('earned','part_paid')").first(),
+      env.DB.prepare("SELECT COALESCE(SUM(CASE movement_type WHEN 'capital_in' THEN amount WHEN 'capital_return' THEN -amount ELSE 0 END),0) v FROM capital_movements").first(),
+      env.DB.prepare("SELECT a.account_type,a.opening_balance+COALESCE(SUM(CASE WHEN m.direction IN ('in','transfer_in') THEN m.amount ELSE -m.amount END),0) balance FROM money_accounts a LEFT JOIN money_transactions m ON m.account_id=a.id WHERE a.is_active=1 GROUP BY a.id").all()
     ]);
-    const revenue=Number(rev.v), cost=Number(cogs.v), expenses=Number(exp.v);
-    return json({revenue,cost_of_goods_sold:cost,gross_profit:money(revenue-cost),expenses,net_profit:money(revenue-cost-expenses),stock_value:Number(stock.v),receivables:Number(receivable.v),supplier_payables:Number(payable.v),cash_movement:Number(cash.v)});
+    const revenue=money(Number(rev.v)-Number(returns.v)), cost=Number(cogs.v), operating=Number(expenses.v), comm=Number(commission.v), damageLoss=Number(damage.v), income=Number(otherIncome.v);
+    const gross=money(revenue-cost), net=money(gross-operating-comm-damageLoss+income);
+    const cash=money(cashRows.results.reduce((sum,a)=>sum+Number(a.balance||0),0));
+    const assets=money(cash+Number(receivable.v)+Number(stock.v));
+    const liabilities=money(Number(payable.v)+Number(commissionDue.v));
+    return json({revenue:Number(rev.v),sales_returns:Number(returns.v),net_sales:revenue,cost_of_goods_sold:cost,gross_profit:gross,expenses:operating,commission_expense:comm,damage_loss:damageLoss,other_income:income,net_profit:net,stock_value:Number(stock.v),receivables:Number(receivable.v),supplier_payables:Number(payable.v),commission_payable:Number(commissionDue.v),capital_balance:Number(capital.v),cash_bank_balance:cash,total_assets:assets,total_liabilities:liabilities,equity:money(assets-liabilities)});
+  }
+  if (path === "/api/stock/damage" && method === "POST") {
+    const b=await readBody(request); if(!b?.product_id || !(Number(b.quantity)>0) || !["damage","expiry"].includes(b.movement_type)) return fail("পণ্য, পরিমাণ এবং Damage/Expiry ধরন দিন।");
+    const st=await stockFor(env,b.product_id); const qty=Number(b.quantity);
+    if(st.qty<qty) return fail("পর্যাপ্ত ভালো স্টক নেই।");
+    const product=await env.DB.prepare("SELECT name FROM products WHERE id=?").bind(b.product_id).first();
+    const amount=money(qty*st.avg), sid=id(), je=id(), date=b.movement_date||today(), title=b.movement_type==="damage"?"Damage Loss":"Expiry Loss";
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO stock_movements(id,product_id,movement_date,movement_type,quantity_out,unit_cost,condition,notes) VALUES(?,?,?,?,?,?,?,?)").bind(sid,b.product_id,date,b.movement_type,qty,st.avg,"good",b.notes||null),
+      env.DB.prepare("INSERT INTO journal_entries(id,entry_date,source_type,source_id,memo) VALUES(?,?,?,?,?)").bind(je,date,b.movement_type,sid,(product?.name||"Product")+" "+title),
+      env.DB.prepare("INSERT INTO journal_lines(id,journal_entry_id,account_code,account_name,debit,credit,product_id) VALUES(?,?,?,?,?,?,?)").bind(id(),je,"5200",title,amount,0,b.product_id),
+      env.DB.prepare("INSERT INTO journal_lines(id,journal_entry_id,account_code,account_name,debit,credit,product_id) VALUES(?,?,?,?,?,?,?)").bind(id(),je,"1200","Inventory",0,amount,b.product_id)
+    ]);
+    await audit(env,user,"create",b.movement_type,sid,b); return json({id:sid,loss:amount},201);
+  }
+  if (path === "/api/income" && method === "GET") return json({items:(await env.DB.prepare("SELECT i.*,m.name account_name FROM other_income i LEFT JOIN money_accounts m ON m.id=i.money_account_id ORDER BY income_date DESC").all()).results});
+  if (path === "/api/income" && method === "POST") {
+    const b=await readBody(request); if(!b?.category || !(Number(b.amount)>0) || !b.money_account_id) return fail("আয়ের খাত, পরিমাণ ও অ্যাকাউন্ট দিন।");
+    const iid=id(), je=id(), amount=money(b.amount), date=b.income_date||today();
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO other_income(id,income_date,category,description,amount,money_account_id) VALUES(?,?,?,?,?,?)").bind(iid,date,b.category,b.description||null,amount,b.money_account_id),
+      env.DB.prepare("INSERT INTO money_transactions(id,account_id,transaction_date,direction,amount,category,notes) VALUES(?,?,?,'in',?,?,?)").bind(id(),b.money_account_id,date,amount,b.category,b.description||null),
+      env.DB.prepare("INSERT INTO journal_entries(id,entry_date,source_type,source_id,memo) VALUES(?,?,?,?,?)").bind(je,date,"other_income",iid,b.category),
+      env.DB.prepare("INSERT INTO journal_lines(id,journal_entry_id,account_code,account_name,debit,credit) VALUES(?,?,?,?,?,?)").bind(id(),je,"1000","Cash/Bank",amount,0),
+      env.DB.prepare("INSERT INTO journal_lines(id,journal_entry_id,account_code,account_name,debit,credit) VALUES(?,?,?,?,?,?)").bind(id(),je,"4200","Other Income",0,amount)
+    ]);
+    await audit(env,user,"create","other_income",iid,b); return json({id:iid},201);
+  }
+  if (path === "/api/backup/export" && method === "GET") {
+    const names=["parties","products","business_transactions","transaction_items","stock_movements","money_accounts","money_transactions","capital_movements","sr_commissions","expenses","journal_entries","journal_lines","other_income","warranty_records","app_settings","audit_log"];
+    const data={exported_at:new Date().toISOString(),database:"dealer-business-manager-db",tables:{}};
+    for(const name of names) data.tables[name]=(await env.DB.prepare("SELECT * FROM "+name).all()).results;
+    return json(data,200,{"content-disposition":"attachment; filename=dealer-business-manager-backup.json"});
   }
   if (path === "/api/transactions" && method === "DELETE") {
     if(user.role!=="owner") return fail("শুধু Owner বাতিল করতে পারবেন।",403);
