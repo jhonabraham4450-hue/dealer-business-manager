@@ -185,13 +185,15 @@ async function handleApi(request, env) {
     const b=await readBody(request);
     if(!b || !["purchase","sale","purchase_return","sales_return"].includes(b.kind) || !Array.isArray(b.items) || !b.items.length || !b.party_id) return fail("লেনদেনের ধরন, পার্টি এবং পণ্য যোগ করুন।");
     const date=b.transaction_date||today(), txid=id(), no="DBM-"+Date.now().toString(36).toUpperCase();
-    let subtotal=0, cogs=0, returnCogs=0; const rows=[], stockRows=[];
+    let subtotal=0, cogs=0, returnCogs=0; const rows=[], stockRows=[], availableByProduct=new Map();
     for(const item of b.items) {
       const product=await env.DB.prepare("SELECT * FROM products WHERE id=? AND is_active=1").bind(item.product_id).first();
       const qty=Number(item.quantity), price=Number(item.unit_price);
       if(!product || !(qty>0) || price<0) return fail("পণ্য, পরিমাণ বা মূল্য সঠিক নয়।");
       const st=await stockFor(env,product.id);
-      if(["sale","purchase_return"].includes(b.kind) && st.qty<qty) return fail(product.name+" এর পর্যাপ্ত স্টক নেই। বর্তমান স্টক: "+st.qty);
+      const available=availableByProduct.has(product.id)?availableByProduct.get(product.id):st.qty;
+      if(["sale","purchase_return"].includes(b.kind) && available<qty) return fail(product.name+" এর পর্যাপ্ত স্টক নেই। বর্তমান স্টক: "+available);
+      if(["sale","purchase_return"].includes(b.kind)) availableByProduct.set(product.id,available-qty);
       let cost=b.kind==="purchase"?price:st.avg;
       if(b.kind==="sales_return") {
         const prior=await env.DB.prepare("SELECT ti.unit_cost FROM transaction_items ti JOIN business_transactions t ON t.id=ti.transaction_id WHERE t.kind='sale' AND ti.product_id=? ORDER BY t.transaction_date DESC,t.created_at DESC LIMIT 1").bind(product.id).first();
