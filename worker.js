@@ -106,6 +106,15 @@ async function handleApi(request, env) {
       .bind(pid,b.party_type,b.name.trim(),b.phone||null,b.address||null,Number(b.opening_balance||0),b.balance_side==="credit"?"credit":"debit",b.notes||null).run();
     await audit(env,user,"create","party",pid,b); return json({ id: pid },201);
   }
+  if (path === "/api/party-ledger" && method === "GET") {
+    const partyId=url.searchParams.get("id"); if(!partyId) return fail("পার্টি নির্বাচন করুন।");
+    const party=await env.DB.prepare("SELECT * FROM parties WHERE id=?").bind(partyId).first();
+    if(!party) return fail("পার্টি পাওয়া যায়নি।",404);
+    const tx=(await env.DB.prepare("SELECT t.*,p.name party_name FROM business_transactions t LEFT JOIN parties p ON p.id=t.party_id WHERE t.party_id=? ORDER BY t.transaction_date,t.created_at").bind(partyId).all()).results;
+    const capitalRows=(await env.DB.prepare("SELECT * FROM capital_movements WHERE provider_id=? ORDER BY movement_date").bind(partyId).all()).results;
+    const commissionRows=(await env.DB.prepare("SELECT * FROM sr_commissions WHERE sr_party_id=? ORDER BY earned_date").bind(partyId).all()).results;
+    return json({party,transactions:tx,capital:capitalRows,commissions:commissionRows});
+  }
   if (path === "/api/products" && method === "GET") {
     return json({ items: (await env.DB.prepare("SELECT * FROM products WHERE is_active=1 ORDER BY name").all()).results });
   }
@@ -154,7 +163,7 @@ async function handleApi(request, env) {
       if(b.kind==="sale") cogs+=qty*st.avg;
       rows.push({id:id(),product_id:product.id,quantity:qty,unit_price:price,unit_cost:cost,line_total:amount});
       const isIn=["purchase","sales_return"].includes(b.kind);
-      stockRows.push({product_id:product.id,qty,price,cost,isIn,condition:b.resalable===false && b.kind==="sales_return"?"damaged":"good"});
+      stockRows.push({product_id:product.id,qty,price,cost,isIn,condition:String(b.resalable)==="false" && b.kind==="sales_return"?"damaged":"good"});
     }
     const discount=Number(b.discount||0), total=money(Math.max(0,subtotal-discount)), paid=Math.min(total,Math.max(0,Number(b.paid||0)));
     const entryId=id(), stmts=[
@@ -172,7 +181,7 @@ async function handleApi(request, env) {
     if(b.kind==="purchase") { dr.push(["1200","Inventory",total]); cr.push(["2100","Supplier Payable",total-paid]); if(paid) cr.push(["1000","Cash/Bank",paid]); }
     if(b.kind==="sale") { if(paid) dr.push(["1000","Cash/Bank",paid]); if(total-paid) dr.push(["1100","Accounts Receivable",money(total-paid)]); cr.push(["4000","Sales Revenue",total]); if(cogs) { dr.push(["5000","Cost of Goods Sold",money(cogs)]); cr.push(["1200","Inventory",money(cogs)]); } }
     if(b.kind==="purchase_return") { dr.push(["2100","Supplier Payable",total]); cr.push(["1200","Inventory",total]); }
-    if(b.kind==="sales_return") { dr.push(["4100","Sales Returns",total]); cr.push(["1100","Receivable/Cash",total]); if(returnCogs) { dr.push(["1200","Inventory",money(returnCogs)]); cr.push(["5000","Cost of Goods Sold",money(returnCogs)]); } }
+    if(b.kind==="sales_return") { dr.push(["4100","Sales Returns",total]); cr.push(["1100","Receivable/Cash",total]); if(returnCogs) { dr.push([String(b.resalable)==="false"?"5200":"1200",String(b.resalable)==="false"?"Damage Loss":"Inventory",money(returnCogs)]); cr.push(["5000","Cost of Goods Sold",money(returnCogs)]); } }
     const sumD=money(dr.reduce((s,x)=>s+x[2],0)), sumC=money(cr.reduce((s,x)=>s+x[2],0));
     if(Math.abs(sumD-sumC)>0.01) return fail("লেনদেনের হিসাব ভারসাম্যপূর্ণ হয়নি; সংরক্ষণ বাতিল।",500);
     stmts.push(env.DB.prepare("INSERT INTO journal_entries(id,entry_date,source_type,source_id,memo) VALUES(?,?,?,?,?)").bind(entryId,date,b.kind,txid,no));
@@ -322,6 +331,10 @@ async function handleApi(request, env) {
     const assets=money(cash+Number(receivable.v)+Number(stock.v));
     const liabilities=money(Number(payable.v)+Number(commissionDue.v));
     return json({revenue:Number(rev.v),sales_returns:Number(returns.v),net_sales:revenue,cost_of_goods_sold:cost,gross_profit:gross,expenses:operating,commission_expense:comm,damage_loss:damageLoss,other_income:income,net_profit:net,stock_value:Number(stock.v),receivables:Number(receivable.v),supplier_payables:Number(payable.v),commission_payable:Number(commissionDue.v),capital_balance:Number(capital.v),cash_bank_balance:cash,total_assets:assets,total_liabilities:liabilities,equity:money(assets-liabilities)});
+  }
+  if (path === "/api/expiry" && method === "GET") {
+    const items=(await env.DB.prepare("SELECT p.id,p.name,p.sku,p.expiry_date,COALESCE(SUM(CASE WHEN s.condition='good' THEN s.quantity_in-s.quantity_out ELSE 0 END),0) quantity FROM products p LEFT JOIN stock_movements s ON s.product_id=p.id WHERE p.is_active=1 AND p.expiry_date IS NOT NULL GROUP BY p.id ORDER BY p.expiry_date").all()).results;
+    return json({items});
   }
   if (path === "/api/stock/damage" && method === "POST") {
     const b=await readBody(request); if(!b?.product_id || !(Number(b.quantity)>0) || !["damage","expiry"].includes(b.movement_type)) return fail("পণ্য, পরিমাণ এবং Damage/Expiry ধরন দিন।");
