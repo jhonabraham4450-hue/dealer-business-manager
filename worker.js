@@ -507,6 +507,31 @@ async function handleApi(request, env) {
     await env.DB.batch([env.DB.prepare("UPDATE "+table+" SET "+col+"=? WHERE id=?").bind(col==="is_active"?1:(snap.status||"active"),d.entity_id),env.DB.prepare("UPDATE deleted_records SET restored_at=CURRENT_TIMESTAMP WHERE id=?").bind(d.id)]);
     await audit(env,user,"restore",d.entity_type,d.entity_id,{deleted_record_id:d.id}); return json({ok:true});
   }
+  if (path === "/api/backup/restore" && method === "POST") {
+    if(user.role!=="owner") return fail("শুধু Owner Backup Restore করতে পারবেন।",403);
+    if(Number(request.headers.get("content-length")||0)>5*1024*1024) return fail("Backup ফাইল ৫ MB-এর মধ্যে হতে হবে।",413);
+    const payload=await readBody(request), tables=payload?.tables;
+    if(!tables||typeof tables!=="object"||Array.isArray(tables)) return fail("সঠিক JSON Backup দিন।");
+    const names=["parties","products","money_accounts","business_transactions","transaction_items","stock_movements","money_transactions","capital_movements","sr_commissions","expenses","journal_entries","journal_lines","other_income","warranty_records","app_settings","audit_log","deleted_records","period_closings","notifications"];
+    let total=0;
+    for(const name of names){const rows=tables[name]===undefined?[]:tables[name];if(!Array.isArray(rows))return fail("Backup table format সঠিক নয়: "+name);total+=rows.length;if(total>1000)return fail("একবারে সর্বোচ্চ ১০০০টি রেকর্ড Restore করা যাবে।",413);}
+    for(const name of names){const c=await env.DB.prepare("SELECT COUNT(*) n FROM "+name).first();if(Number(c?.n||0)>0)return fail("এই ডাটাবেজে আগে থেকেই ব্যবসার ডাটা আছে। নিরাপত্তার জন্য Restore বন্ধ রাখা হয়েছে; খালি ডাটাবেজ ব্যবহার করুন।",409);}
+    const statements=[];
+    for(const name of names){
+      const rows=tables[name]||[];if(!rows.length)continue;
+      const info=(await env.DB.prepare("PRAGMA table_info("+name+")").all()).results,allowed=new Set(info.map(x=>x.name));
+      for(const raw of rows){
+        if(!raw||typeof raw!=="object"||Array.isArray(raw))return fail("Backup row format সঠিক নয়।");
+        const row={};for(const [k,v] of Object.entries(raw))if(allowed.has(k))row[k]=v;
+        for(const k of ["created_by","user_id","deleted_by","closed_by"])if(k in row&&row[k]!==null)row[k]=user.id;
+        const cols=Object.keys(row);if(!cols.length)return fail("Backup column পাওয়া যায়নি: "+name);
+        statements.push(env.DB.prepare("INSERT INTO "+name+"("+cols.join(",")+") VALUES("+cols.map(()=>"?").join(",")+")").bind(...cols.map(k=>row[k])));
+      }
+    }
+    try{if(statements.length)await env.DB.batch(statements);}catch{return fail("Restore হয়নি। Backup version ও database migration মিলিয়ে দেখুন।",409);}
+    await audit(env,user,"restore","database_backup",null,{record_count:total,source:payload.database||"unknown"});
+    return json({ok:true,restored_records:total});
+  }
   if (path === "/api/backup/export" && method === "GET") {
     const names=["parties","products","business_transactions","transaction_items","stock_movements","money_accounts","money_transactions","capital_movements","sr_commissions","expenses","journal_entries","journal_lines","other_income","warranty_records","app_settings","audit_log","deleted_records","period_closings","notifications"];
     const data={exported_at:new Date().toISOString(),database:"dealer-business-manager-db",tables:{}};
