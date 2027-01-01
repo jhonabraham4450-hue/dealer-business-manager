@@ -302,6 +302,10 @@ async function handleApi(request, env) {
     const items=(await env.DB.prepare("SELECT p.id,p.name,p.sku,p.unit,p.reorder_level,COALESCE(SUM(CASE WHEN s.condition='good' THEN s.quantity_in-s.quantity_out ELSE 0 END),0) quantity,COALESCE(SUM(CASE WHEN s.condition='good' THEN (s.quantity_in-s.quantity_out)*s.unit_cost ELSE 0 END),0) value,COALESCE(SUM(CASE WHEN s.condition='damaged' THEN s.quantity_in-s.quantity_out ELSE 0 END),0) damaged,COALESCE(SUM(CASE WHEN s.condition='expired' THEN s.quantity_in-s.quantity_out ELSE 0 END),0) expired FROM products p LEFT JOIN stock_movements s ON s.product_id=p.id WHERE p.is_active=1 GROUP BY p.id ORDER BY p.name").all()).results;
     return json({items});
   }
+  if (path === "/api/stock/movements" && method === "GET") {
+    const rows=(await env.DB.prepare("SELECT s.*,p.name product_name,p.sku FROM stock_movements s JOIN products p ON p.id=s.product_id ORDER BY s.movement_date DESC,s.created_at DESC LIMIT 500").all()).results;
+    return json({items:rows});
+  }
   if (path === "/api/capital" && method === "GET") return json({items:(await env.DB.prepare("SELECT c.*,p.name provider_name FROM capital_movements c JOIN parties p ON p.id=c.provider_id ORDER BY movement_date DESC").all()).results});
   if (path === "/api/capital" && method === "POST") {
     const b=await readBody(request); if(!b?.provider_id || !b.money_account_id || !(Number(b.amount)>0) || !["capital_in","capital_return","profit_share"].includes(b.movement_type)) return fail("পুঁজির তথ্য সঠিকভাবে দিন।");
