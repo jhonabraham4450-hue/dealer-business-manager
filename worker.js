@@ -177,7 +177,7 @@ async function handleApi(request, env) {
     return json({transaction,items});
   }
   if (path === "/api/due-transactions" && method === "GET") {
-    const items=(await env.DB.prepare("SELECT t.*,p.name party_name FROM business_transactions t LEFT JOIN parties p ON p.id=t.party_id WHERE t.kind IN ('sale','purchase') AND t.status='posted' AND t.total>t.paid ORDER BY t.transaction_date,t.created_at").all()).results;
+    const items=(await env.DB.prepare("SELECT t.*,p.name party_name FROM business_transactions t LEFT JOIN parties p ON p.id=t.party_id WHERE t.kind IN ('sale','purchase','sales_return') AND t.status='posted' AND t.total>t.paid ORDER BY t.transaction_date,t.created_at").all()).results;
     return json({items});
   }
   if (path === "/api/transactions" && method === "GET") {
@@ -235,7 +235,7 @@ async function handleApi(request, env) {
     if(b.kind==="purchase") { dr.push(["1200","Inventory",total]); cr.push(["2100","Supplier Payable",total-paid]); if(paid) cr.push(["1000","Cash/Bank",paid]); }
     if(b.kind==="sale") { if(paid) dr.push(["1000","Cash/Bank",paid]); if(total-paid) dr.push(["1100","Accounts Receivable",money(total-paid)]); cr.push(["4000","Sales Revenue",total]); if(cogs) { dr.push(["5000","Cost of Goods Sold",money(cogs)]); cr.push(["1200","Inventory",money(cogs)]); } }
     if(b.kind==="purchase_return") { if(total-paid) dr.push(["2100","Supplier Payable",money(total-paid)]); if(paid) dr.push(["1000","Cash/Bank",paid]); cr.push(["1200","Inventory",total]); }
-    if(b.kind==="sales_return") { dr.push(["4100","Sales Returns",total]); if(paid) cr.push(["1000","Cash/Bank",paid]); if(total-paid) cr.push(["1100","Accounts Receivable",money(total-paid)]); if(returnCogs) { dr.push([String(b.resalable)==="false"?"5200":"1200",String(b.resalable)==="false"?"Damage Loss":"Inventory",money(returnCogs)]); cr.push(["5000","Cost of Goods Sold",money(returnCogs)]); } }
+    if(b.kind==="sales_return") { dr.push(["4100","Sales Returns",total]); if(paid) cr.push(["1000","Cash/Bank",paid]); if(total-paid) cr.push(["2300","Customer Refund Payable",money(total-paid)]); if(returnCogs) { dr.push([String(b.resalable)==="false"?"5200":"1200",String(b.resalable)==="false"?"Damage Loss":"Inventory",money(returnCogs)]); cr.push(["5000","Cost of Goods Sold",money(returnCogs)]); } }
     const sumD=money(dr.reduce((s,x)=>s+x[2],0)), sumC=money(cr.reduce((s,x)=>s+x[2],0));
     if(Math.abs(sumD-sumC)>0.01) return fail("লেনদেনের হিসাব ভারসাম্যপূর্ণ হয়নি; সংরক্ষণ বাতিল।",500);
     stmts.push(env.DB.prepare("INSERT INTO journal_entries(id,entry_date,source_type,source_id,memo) VALUES(?,?,?,?,?)").bind(entryId,date,b.kind,txid,no));
@@ -260,13 +260,13 @@ async function handleApi(request, env) {
     if(!tx||!account) return fail("লেনদেন বা অ্যাকাউন্ট পাওয়া যায়নি।",404);
     const due=money(Number(tx.total)-Number(tx.paid));
     if(amount>due) return fail("বকেয়ার চেয়ে বেশি টাকা নেওয়া/দেওয়া যাবে না।");
-    const isSale=tx.kind==="sale", je=id(), date=b.payment_date||today(), newPaid=money(Number(tx.paid)+amount);
-    const debitCode=isSale?"1000":"2100", debitName=isSale?"Cash/Bank":"Supplier Payable";
+    const isSale=tx.kind==="sale", isSalesReturn=tx.kind==="sales_return", je=id(), date=b.payment_date||today(), newPaid=money(Number(tx.paid)+amount);
+    const debitCode=isSale?"1000":isSalesReturn?"2300":"2100", debitName=isSale?"Cash/Bank":isSalesReturn?"Customer Refund Payable":"Supplier Payable";
     const creditCode=isSale?"1100":"1000", creditName=isSale?"Accounts Receivable":"Cash/Bank";
     await env.DB.batch([
       env.DB.prepare("UPDATE business_transactions SET paid=? WHERE id=?").bind(newPaid,tx.id),
-      env.DB.prepare("INSERT INTO money_transactions(id,account_id,transaction_date,direction,amount,category,party_id,linked_transaction_id,reference_no,notes) VALUES(?,?,?,?,?,?,?,?,?,?)").bind(id(),account.id,date,isSale?"in":"out",amount,isSale?"dealer_collection":"supplier_payment",tx.party_id,tx.id,b.reference_no||null,b.notes||null),
-      env.DB.prepare("INSERT INTO journal_entries(id,entry_date,source_type,source_id,memo) VALUES(?,?,?,?,?)").bind(je,date,"settlement",tx.id,isSale?"Dealer/customer collection":"Supplier payment"),
+      env.DB.prepare("INSERT INTO money_transactions(id,account_id,transaction_date,direction,amount,category,party_id,linked_transaction_id,reference_no,notes) VALUES(?,?,?,?,?,?,?,?,?,?)").bind(id(),account.id,date,isSale?"in":"out",amount,isSale?"dealer_collection":isSalesReturn?"customer_refund":"supplier_payment",tx.party_id,tx.id,b.reference_no||null,b.notes||null),
+      env.DB.prepare("INSERT INTO journal_entries(id,entry_date,source_type,source_id,memo) VALUES(?,?,?,?,?)").bind(je,date,"settlement",tx.id,isSale?"Dealer/customer collection":isSalesReturn?"Customer refund paid":"Supplier payment"),
       env.DB.prepare("INSERT INTO journal_lines(id,journal_entry_id,account_code,account_name,debit,credit,party_id) VALUES(?,?,?,?,?,?,?)").bind(id(),je,debitCode,debitName,amount,0,tx.party_id),
       env.DB.prepare("INSERT INTO journal_lines(id,journal_entry_id,account_code,account_name,debit,credit,party_id) VALUES(?,?,?,?,?,?,?)").bind(id(),je,creditCode,creditName,0,amount,tx.party_id)
     ]);
