@@ -102,8 +102,22 @@ async function handleApi(request, env) {
     const b = await readBody(request);
     if (!b?.name?.trim() || !["supplier","dealer","customer","sr","capital_provider","other"].includes(b.party_type)) return fail("নাম ও সঠিক পার্টির ধরন দিন।");
     const pid = id();
+    const opening=money(b.opening_balance||0), side=b.balance_side==="credit"?"credit":"debit";
     await env.DB.prepare("INSERT INTO parties(id,party_type,name,phone,address,opening_balance,balance_side,notes) VALUES(?,?,?,?,?,?,?,?)")
-      .bind(pid,b.party_type,b.name.trim(),b.phone||null,b.address||null,Number(b.opening_balance||0),b.balance_side==="credit"?"credit":"debit",b.notes||null).run();
+      .bind(pid,b.party_type,b.name.trim(),b.phone||null,b.address||null,opening,side,b.notes||null).run();
+    if(opening>0) {
+      const je=id(); let debit=["3900","Opening Balance Equity"], credit=["3900","Opening Balance Equity"];
+      if(b.party_type==="supplier") { if(side==="credit") credit=["2100","Supplier Payable"]; else debit=["1300","Supplier Advance"]; }
+      else if(["dealer","customer"].includes(b.party_type)) { if(side==="debit") debit=["1100","Accounts Receivable"]; else credit=["2300","Customer Advance"]; }
+      else if(b.party_type==="capital_provider") { if(side==="credit") credit=["3000","Capital Provider Balance"]; else debit=["3000","Capital Provider Balance"]; }
+      else if(b.party_type==="sr") { if(side==="credit") credit=["2200","S/R Commission Payable"]; else debit=["1400","Other Receivable"]; }
+      else { if(side==="credit") credit=["2300","Other Payable"]; else debit=["1400","Other Receivable"]; }
+      await env.DB.batch([
+        env.DB.prepare("INSERT INTO journal_entries(id,entry_date,source_type,source_id,memo) VALUES(?,?,?,?,?)").bind(je,today(),"opening_party",pid,"Opening balance — "+b.name.trim()),
+        env.DB.prepare("INSERT INTO journal_lines(id,journal_entry_id,account_code,account_name,debit,credit,party_id) VALUES(?,?,?,?,?,?,?)").bind(id(),je,debit[0],debit[1],opening,0,pid),
+        env.DB.prepare("INSERT INTO journal_lines(id,journal_entry_id,account_code,account_name,debit,credit,party_id) VALUES(?,?,?,?,?,?,?)").bind(id(),je,credit[0],credit[1],0,opening,pid)
+      ]);
+    }
     await audit(env,user,"create","party",pid,b); return json({ id: pid },201);
   }
   if (path === "/api/party-ledger" && method === "GET") {
@@ -125,7 +139,15 @@ async function handleApi(request, env) {
     try {
       await env.DB.prepare("INSERT INTO products(id,sku,name,unit,purchase_price,sale_price,reorder_level,expiry_date) VALUES(?,?,?,?,?,?,?,?)")
         .bind(pid,b.sku||null,b.name.trim(),b.unit||"pcs",Number(b.purchase_price||0),Number(b.sale_price||0),Number(b.reorder_level||0),b.expiry_date||null).run();
-      if(Number(b.opening_qty||0)>0) await env.DB.prepare("INSERT INTO stock_movements(id,product_id,movement_date,movement_type,quantity_in,unit_cost,condition,notes) VALUES(?,?,?,'opening',?,?,'good','Opening stock')").bind(id(),pid,today(),Number(b.opening_qty),Number(b.purchase_price||0)).run();
+      if(Number(b.opening_qty||0)>0) {
+        const qty=Number(b.opening_qty), cost=money(qty*Number(b.purchase_price||0)), je=id();
+        await env.DB.batch([
+          env.DB.prepare("INSERT INTO stock_movements(id,product_id,movement_date,movement_type,quantity_in,unit_cost,condition,notes) VALUES(?,?,?,'opening',?,?,'good','Opening stock')").bind(id(),pid,today(),qty,Number(b.purchase_price||0)),
+          env.DB.prepare("INSERT INTO journal_entries(id,entry_date,source_type,source_id,memo) VALUES(?,?,?,?,?)").bind(je,today(),"opening_stock",pid,"Opening stock — "+b.name.trim()),
+          env.DB.prepare("INSERT INTO journal_lines(id,journal_entry_id,account_code,account_name,debit,credit,product_id) VALUES(?,?,?,?,?,?,?)").bind(id(),je,"1200","Inventory",cost,0,pid),
+          env.DB.prepare("INSERT INTO journal_lines(id,journal_entry_id,account_code,account_name,debit,credit,product_id) VALUES(?,?,?,?,?,?,?)").bind(id(),je,"3900","Opening Balance Equity",0,cost,pid)
+        ]);
+      }
       await audit(env,user,"create","product",pid,b); return json({id:pid},201);
     } catch(e) { return fail("পণ্য সংরক্ষণ হয়নি। SKU আগে ব্যবহৃত হয়ে থাকতে পারে।"); }
   }
@@ -133,8 +155,17 @@ async function handleApi(request, env) {
   if (path === "/api/accounts" && method === "POST") {
     const b=await readBody(request);
     if(!b?.name?.trim() || !["cash","bank","bkash","nagad","other"].includes(b.account_type)) return fail("অ্যাকাউন্টের নাম ও ধরন দিন।");
-    const aid=id();
-    await env.DB.prepare("INSERT INTO money_accounts(id,account_type,name,opening_balance) VALUES(?,?,?,?)").bind(aid,b.account_type,b.name.trim(),Number(b.opening_balance||0)).run();
+    const aid=id(), opening=money(b.opening_balance||0);
+    if(opening<0) return fail("Opening Balance ঋণাত্মক হতে পারবে না।");
+    await env.DB.prepare("INSERT INTO money_accounts(id,account_type,name,opening_balance) VALUES(?,?,?,?)").bind(aid,b.account_type,b.name.trim(),opening).run();
+    if(opening>0) {
+      const je=id();
+      await env.DB.batch([
+        env.DB.prepare("INSERT INTO journal_entries(id,entry_date,source_type,source_id,memo) VALUES(?,?,?,?,?)").bind(je,today(),"opening_account",aid,"Opening balance — "+b.name.trim()),
+        env.DB.prepare("INSERT INTO journal_lines(id,journal_entry_id,account_code,account_name,debit,credit) VALUES(?,?,?,?,?,?)").bind(id(),je,"1000","Cash/Bank",opening,0),
+        env.DB.prepare("INSERT INTO journal_lines(id,journal_entry_id,account_code,account_name,debit,credit) VALUES(?,?,?,?,?,?)").bind(id(),je,"3900","Opening Balance Equity",0,opening)
+      ]);
+    }
     await audit(env,user,"create","money_account",aid,b); return json({id:aid},201);
   }
   if (path === "/api/transactions" && method === "GET") {
