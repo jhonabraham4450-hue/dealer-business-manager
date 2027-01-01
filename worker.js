@@ -176,6 +176,10 @@ async function handleApi(request, env) {
     const items=(await env.DB.prepare("SELECT ti.*,p.name product_name,p.sku,p.unit FROM transaction_items ti JOIN products p ON p.id=ti.product_id WHERE ti.transaction_id=? ORDER BY ti.rowid").bind(txid).all()).results;
     return json({transaction,items});
   }
+  if (path === "/api/due-transactions" && method === "GET") {
+    const items=(await env.DB.prepare("SELECT t.*,p.name party_name FROM business_transactions t LEFT JOIN parties p ON p.id=t.party_id WHERE t.kind IN ('sale','purchase') AND t.status='posted' AND t.total>t.paid ORDER BY t.transaction_date,t.created_at").all()).results;
+    return json({items});
+  }
   if (path === "/api/transactions" && method === "GET") {
     const kind=url.searchParams.get("kind");
     const q=kind?env.DB.prepare("SELECT t.*,p.name party_name FROM business_transactions t LEFT JOIN parties p ON p.id=t.party_id WHERE t.kind=? ORDER BY t.transaction_date DESC,t.created_at DESC LIMIT 300").bind(kind):env.DB.prepare("SELECT t.*,p.name party_name FROM business_transactions t LEFT JOIN parties p ON p.id=t.party_id ORDER BY t.transaction_date DESC,t.created_at DESC LIMIT 300");
