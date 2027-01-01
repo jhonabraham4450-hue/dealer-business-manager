@@ -194,7 +194,7 @@ async function handleApi(request, env) {
       const available=availableByProduct.has(product.id)?availableByProduct.get(product.id):st.qty;
       if(["sale","purchase_return"].includes(b.kind) && available<qty) return fail(product.name+" এর পর্যাপ্ত স্টক নেই। বর্তমান স্টক: "+available);
       if(["sale","purchase_return"].includes(b.kind)) availableByProduct.set(product.id,available-qty);
-      let cost=b.kind==="purchase"?price:st.avg;
+      let cost=["purchase","purchase_return"].includes(b.kind)?price:st.avg;
       if(b.kind==="sales_return") {
         const prior=await env.DB.prepare("SELECT ti.unit_cost FROM transaction_items ti JOIN business_transactions t ON t.id=ti.transaction_id WHERE t.kind='sale' AND ti.product_id=? ORDER BY t.transaction_date DESC,t.created_at DESC LIMIT 1").bind(product.id).first();
         cost=Number(prior?.unit_cost||st.avg||0);
