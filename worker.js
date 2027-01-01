@@ -258,9 +258,10 @@ async function handleApi(request, env) {
       for(const r of rows) r.unit_cost=money(r.unit_cost*factor);
       for(const st of stockRows) st.cost=money(st.cost*factor);
     }
+    let resolvedAccount=null, storedPaymentMethod=b.payment_method||"due";
     const entryId=id(), stmts=[
       env.DB.prepare("INSERT INTO business_transactions(id,transaction_no,kind,party_id,transaction_date,subtotal,discount,total,paid,payment_method,status,notes,created_by) VALUES(?,?,?,?,?,?,?,?,?,?, 'posted',?,?)")
-        .bind(txid,no,b.kind,b.party_id,date,money(subtotal),discount,total,paid,b.payment_method||"due",b.notes||null,user.id)
+        .bind(txid,no,b.kind,b.party_id,date,money(subtotal),discount,total,paid,storedPaymentMethod,b.notes||null,user.id)
     ];
     for(const r of rows) stmts.push(env.DB.prepare("INSERT INTO transaction_items(id,transaction_id,product_id,quantity,unit_price,unit_cost,line_total) VALUES(?,?,?,?,?,?,?)").bind(r.id,txid,r.product_id,r.quantity,r.unit_price,r.unit_cost,r.line_total));
     for(const s of stockRows) {
@@ -280,11 +281,12 @@ async function handleApi(request, env) {
     for(const x of dr) stmts.push(env.DB.prepare("INSERT INTO journal_lines(id,journal_entry_id,account_code,account_name,debit,credit,party_id) VALUES(?,?,?,?,?,?,?)").bind(id(),entryId,x[0],x[1],x[2],0,b.party_id));
     for(const x of cr) stmts.push(env.DB.prepare("INSERT INTO journal_lines(id,journal_entry_id,account_code,account_name,debit,credit,party_id) VALUES(?,?,?,?,?,?,?)").bind(id(),entryId,x[0],x[1],0,x[2],b.party_id));
     if(paid>0 && ["purchase","sale","purchase_return","sales_return"].includes(b.kind)) {
-      if(b.payment_method==="due") return fail("পরিশোধের পরিমাণ দিলে Cash/Bank/bKash/Nagad মাধ্যম নির্বাচন করুন।");
-      const accountType=b.payment_method==="bank"?"bank":b.payment_method==="bkash"?"bkash":b.payment_method==="nagad"?"nagad":"cash";
-      const account=await env.DB.prepare("SELECT id FROM money_accounts WHERE account_type=? AND is_active=1 ORDER BY rowid LIMIT 1").bind(accountType).first();
-      if(!account) return fail(accountType+" অ্যাকাউন্ট আগে তৈরি করুন।");
-      stmts.push(env.DB.prepare("INSERT INTO money_transactions(id,account_id,transaction_date,direction,amount,category,party_id,linked_transaction_id) VALUES(?,?,?,?,?,?,?,?)").bind(id(),account.id,date,["purchase","sales_return"].includes(b.kind)?"out":"in",paid,b.kind==="purchase"?"purchase_payment":b.kind==="sale"?"sale_collection":b.kind==="purchase_return"?"supplier_refund":"customer_refund",b.party_id,txid));
+      if(b.money_account_id==="due" || (!b.money_account_id && b.payment_method==="due")) return fail("পরিশোধের পরিমাণ দিলে নির্দিষ্ট Cash/Bank অ্যাকাউন্ট নির্বাচন করুন।");
+      if(b.money_account_id) resolvedAccount=await env.DB.prepare("SELECT id,account_type FROM money_accounts WHERE id=? AND is_active=1").bind(b.money_account_id).first();
+      else { const accountType=b.payment_method==="bank"?"bank":b.payment_method==="bkash"?"bkash":b.payment_method==="nagad"?"nagad":"cash"; resolvedAccount=await env.DB.prepare("SELECT id,account_type FROM money_accounts WHERE account_type=? AND is_active=1 ORDER BY rowid LIMIT 1").bind(accountType).first(); }
+      if(!resolvedAccount) return fail("নির্বাচিত Cash / Bank অ্যাকাউন্ট পাওয়া যায়নি বা বন্ধ আছে।");
+      storedPaymentMethod=resolvedAccount.account_type;
+      stmts.push(env.DB.prepare("INSERT INTO money_transactions(id,account_id,transaction_date,direction,amount,category,party_id,linked_transaction_id) VALUES(?,?,?,?,?,?,?,?)").bind(id(),resolvedAccount.id,date,["purchase","sales_return"].includes(b.kind)?"out":"in",paid,b.kind==="purchase"?"purchase_payment":b.kind==="sale"?"sale_collection":b.kind==="purchase_return"?"supplier_refund":"customer_refund",b.party_id,txid));
     }
     await env.DB.batch(stmts);
     await audit(env,user,"post",b.kind,txid,{transaction_no:no,total,paid});
