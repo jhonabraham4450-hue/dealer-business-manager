@@ -4,7 +4,7 @@ const fail = (message, status = 400) => json({ error: message }, status);
 const id = () => crypto.randomUUID();
 const today = () => new Date().toISOString().slice(0, 10);
 const money = n => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
-const cookie = (value, maxAge) => \`dbm_session=\${value}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=\${maxAge}\`;
+const cookie = (value, maxAge) => `dbm_session=${value}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=${maxAge}`;
 async function digest(value) {
   const bytes = new TextEncoder().encode(value);
   const hash = await crypto.subtle.digest("SHA-256", bytes);
