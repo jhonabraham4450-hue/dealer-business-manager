@@ -286,6 +286,7 @@ async function handleApi(request, env) {
       else { const accountType=b.payment_method==="bank"?"bank":b.payment_method==="bkash"?"bkash":b.payment_method==="nagad"?"nagad":"cash"; resolvedAccount=await env.DB.prepare("SELECT id,account_type FROM money_accounts WHERE account_type=? AND is_active=1 ORDER BY rowid LIMIT 1").bind(accountType).first(); }
       if(!resolvedAccount) return fail("নির্বাচিত Cash / Bank অ্যাকাউন্ট পাওয়া যায়নি বা বন্ধ আছে।");
       storedPaymentMethod=resolvedAccount.account_type;
+      stmts.push(env.DB.prepare("UPDATE business_transactions SET payment_method=? WHERE id=?").bind(storedPaymentMethod,txid));
       stmts.push(env.DB.prepare("INSERT INTO money_transactions(id,account_id,transaction_date,direction,amount,category,party_id,linked_transaction_id) VALUES(?,?,?,?,?,?,?,?)").bind(id(),resolvedAccount.id,date,["purchase","sales_return"].includes(b.kind)?"out":"in",paid,b.kind==="purchase"?"purchase_payment":b.kind==="sale"?"sale_collection":b.kind==="purchase_return"?"supplier_refund":"customer_refund",b.party_id,txid));
     }
     await env.DB.batch(stmts);
