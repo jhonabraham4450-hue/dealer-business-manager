@@ -200,16 +200,50 @@ async function handleApi(request, env) {
   if (path === "/api/capital" && method === "GET") return json({items:(await env.DB.prepare("SELECT c.*,p.name provider_name FROM capital_movements c JOIN parties p ON p.id=c.provider_id ORDER BY movement_date DESC").all()).results});
   if (path === "/api/capital" && method === "POST") {
     const b=await readBody(request); if(!b?.provider_id || !(Number(b.amount)>0) || !["capital_in","capital_return","profit_share"].includes(b.movement_type)) return fail("পুঁজির তথ্য সঠিকভাবে দিন।");
-    const cid=id(), date=b.movement_date||today();
-    await env.DB.prepare("INSERT INTO capital_movements(id,provider_id,movement_date,movement_type,amount,money_account_id,agreement_note) VALUES(?,?,?,?,?,?,?)").bind(cid,b.provider_id,date,b.movement_type,Number(b.amount),b.money_account_id||null,b.agreement_note||null).run();
-    await audit(env,user,"create","capital_movement",cid,b); return json({id:cid},201);
+    const cid=id(), date=b.movement_date||today(), je=id(), amount=money(b.amount);
+    const account=b.money_account_id ? await env.DB.prepare("SELECT id FROM money_accounts WHERE id=?").bind(b.money_account_id).first() : null;
+    const debitCode=b.movement_type==="capital_return"?"3000":b.movement_type==="profit_share"?"3200":"1000";
+    const debitName=b.movement_type==="capital_return"?"Capital Provider Balance":b.movement_type==="profit_share"?"Profit Distribution":"Cash/Bank";
+    const creditCode=b.movement_type==="capital_in"?"3000":"1000";
+    const creditName=b.movement_type==="capital_in"?"Capital Provider Balance":"Cash/Bank";
+    const stmts=[
+      env.DB.prepare("INSERT INTO capital_movements(id,provider_id,movement_date,movement_type,amount,money_account_id,agreement_note) VALUES(?,?,?,?,?,?,?)").bind(cid,b.provider_id,date,b.movement_type,amount,b.money_account_id||null,b.agreement_note||null),
+      env.DB.prepare("INSERT INTO journal_entries(id,entry_date,source_type,source_id,memo) VALUES(?,?,?,?,?)").bind(je,date,"capital",cid,b.movement_type),
+      env.DB.prepare("INSERT INTO journal_lines(id,journal_entry_id,account_code,account_name,debit,credit,party_id) VALUES(?,?,?,?,?,?,?)").bind(id(),je,debitCode,debitName,amount,0,b.provider_id),
+      env.DB.prepare("INSERT INTO journal_lines(id,journal_entry_id,account_code,account_name,debit,credit,party_id) VALUES(?,?,?,?,?,?,?)").bind(id(),je,creditCode,creditName,0,amount,b.provider_id)
+    ];
+    if(account) stmts.push(env.DB.prepare("INSERT INTO money_transactions(id,account_id,transaction_date,direction,amount,category,party_id,notes) VALUES(?,?,?,?,?,?,?,?)").bind(id(),account.id,date,b.movement_type==="capital_in"?"in":"out",amount,b.movement_type,b.provider_id,b.agreement_note||null));
+    await env.DB.batch(stmts); await audit(env,user,"create","capital_movement",cid,b); return json({id:cid},201);
   }
   if (path === "/api/commissions" && method === "GET") return json({items:(await env.DB.prepare("SELECT c.*,p.name sr_name FROM sr_commissions c JOIN parties p ON p.id=c.sr_party_id ORDER BY earned_date DESC").all()).results});
   if (path === "/api/commissions" && method === "POST") {
     const b=await readBody(request); if(!b?.sr_party_id || !(Number(b.sales_base)>=0) || !(Number(b.rate_percent)>=0)) return fail("S/R ও কমিশনের তথ্য দিন।");
-    const cid=id(), earned=money(Number(b.sales_base)*Number(b.rate_percent)/100);
-    await env.DB.prepare("INSERT INTO sr_commissions(id,sr_party_id,earned_date,sales_base,rate_percent,earned_amount,paid_amount,status,notes) VALUES(?,?,?,?,?,?,0,'earned',?)").bind(cid,b.sr_party_id,b.earned_date||today(),Number(b.sales_base),Number(b.rate_percent),earned,b.notes||null).run();
+    const cid=id(), earned=money(Number(b.sales_base)*Number(b.rate_percent)/100), je=id(), date=b.earned_date||today();
+    const stmts=[
+      env.DB.prepare("INSERT INTO sr_commissions(id,sr_party_id,earned_date,sales_base,rate_percent,earned_amount,paid_amount,status,notes) VALUES(?,?,?,?,?,?,0,'earned',?)").bind(cid,b.sr_party_id,date,Number(b.sales_base),Number(b.rate_percent),earned,b.notes||null),
+      env.DB.prepare("INSERT INTO journal_entries(id,entry_date,source_type,source_id,memo) VALUES(?,?,?,?,?)").bind(je,date,"sr_commission",cid,"S/R commission earned"),
+      env.DB.prepare("INSERT INTO journal_lines(id,journal_entry_id,account_code,account_name,debit,credit,party_id) VALUES(?,?,?,?,?,?,?)").bind(id(),je,"6100","S/R Commission Expense",earned,0,b.sr_party_id),
+      env.DB.prepare("INSERT INTO journal_lines(id,journal_entry_id,account_code,account_name,debit,credit,party_id) VALUES(?,?,?,?,?,?,?)").bind(id(),je,"2200","S/R Commission Payable",0,earned,b.sr_party_id)
+    ];
+    await env.DB.batch(stmts); await audit(env,user,"create","sr_commission",cid,{...b,earned_amount:earned});
     return json({id:cid,earned_amount:earned},201);
+  }
+  if (path === "/api/commissions/pay" && method === "POST") {
+    const b=await readBody(request); if(!b?.commission_id || !(Number(b.amount)>0) || !b.money_account_id) return fail("কমিশন, পরিমাণ ও পেমেন্ট অ্যাকাউন্ট দিন।");
+    const c=await env.DB.prepare("SELECT * FROM sr_commissions WHERE id=?").bind(b.commission_id).first();
+    const a=await env.DB.prepare("SELECT * FROM money_accounts WHERE id=?").bind(b.money_account_id).first();
+    if(!c || !a) return fail("কমিশন বা অ্যাকাউন্ট পাওয়া যায়নি।",404);
+    const amount=money(b.amount), due=money(Number(c.earned_amount)-Number(c.paid_amount));
+    if(amount>due) return fail("বকেয়া কমিশনের চেয়ে বেশি পরিশোধ করা যাবে না।");
+    const je=id(), date=b.payment_date||today(), newPaid=money(Number(c.paid_amount)+amount);
+    await env.DB.batch([
+      env.DB.prepare("UPDATE sr_commissions SET paid_amount=?,status=? WHERE id=?").bind(newPaid,newPaid>=Number(c.earned_amount)?"paid":"part_paid",c.id),
+      env.DB.prepare("INSERT INTO money_transactions(id,account_id,transaction_date,direction,amount,category,party_id,notes) VALUES(?,?,?,'out',?,'sr_commission_payment',?,?)").bind(id(),a.id,date,amount,c.sr_party_id,b.notes||null),
+      env.DB.prepare("INSERT INTO journal_entries(id,entry_date,source_type,source_id,memo) VALUES(?,?,?,?,?)").bind(je,date,"commission_payment",c.id,"S/R commission paid"),
+      env.DB.prepare("INSERT INTO journal_lines(id,journal_entry_id,account_code,account_name,debit,credit,party_id) VALUES(?,?,?,?,?,?,?)").bind(id(),je,"2200","S/R Commission Payable",amount,0,c.sr_party_id),
+      env.DB.prepare("INSERT INTO journal_lines(id,journal_entry_id,account_code,account_name,debit,credit) VALUES(?,?,?,?,?,?)").bind(id(),je,"1000","Cash/Bank",0,amount)
+    ]);
+    return json({ok:true,paid_amount:newPaid,due:money(due-amount)});
   }
   if (path === "/api/reports" && method === "GET") {
     const [rev,cogs,exp,stock,receivable,payable,cash]=await Promise.all([
