@@ -248,7 +248,7 @@ async function handleApi(request, env) {
       const isIn=["purchase","sales_return"].includes(b.kind);
       stockRows.push({product_id:product.id,qty,price,cost,isIn,condition:String(b.resalable)==="false" && b.kind==="sales_return"?"damaged":"good"});
     }
-    const discount=Number(b.discount||0), paidInput=Number(b.paid||0);
+    const discount=Number(b.discount||0); let purchasePayments=[]; if(b.kind==='purchase'){for(const p of (Array.isArray(b.payments)?b.payments:[])){const amount=money(p.amount);if(!(amount>0))continue;const account=await env.DB.prepare("SELECT id,account_type,name FROM money_accounts WHERE id=? AND is_active=1").bind(p.money_account_id||"").first();if(!account||!["cash","bank"].includes(account.account_type))return fail("ক্রয়ের পেমেন্টে বৈধ Cash বা Bank অ্যাকাউন্ট নির্বাচন করুন।");purchasePayments.push({account,amount});}} const paidInput=b.kind==='purchase'?money(purchasePayments.reduce((n,p)=>n+p.amount,0)):Number(b.paid||0);
     if(!Number.isFinite(discount) || discount<0 || discount>subtotal) return fail("ডিসকাউন্ট মোট পণ্যমূল্যের মধ্যে সঠিকভাবে দিন।");
     const total=money(subtotal-discount);
     if(!Number.isFinite(paidInput) || paidInput<0 || paidInput>total) return fail("পরিশোধের পরিমাণ মোট বিলের বেশি বা ঋণাত্মক হতে পারবে না।");
@@ -271,7 +271,7 @@ async function handleApi(request, env) {
         .bind(id(),s.product_id,date,b.kind,qIn,qOut,s.cost,s.condition,txid,b.notes||null));
     }
     const dr=[],cr=[];
-    if(b.kind==="purchase") { dr.push(["1200","Inventory",total]); cr.push(["2100","Supplier Payable",total-paid]); if(paid) cr.push(["1000","Cash/Bank",paid]); }
+    if(b.kind==="purchase") { dr.push(["1200","Inventory",total]); if(total-paid) cr.push(["2100","Supplier Payable",money(total-paid)]); for(const p of purchasePayments) cr.push([p.account.account_type==="bank"?"1010":"1000",p.account.name,p.amount]); }
     if(b.kind==="sale") { if(paid) dr.push(["1000","Cash/Bank",paid]); if(total-paid) dr.push(["1100","Accounts Receivable",money(total-paid)]); cr.push(["4000","Sales Revenue",total]); if(cogs) { dr.push(["5000","Cost of Goods Sold",money(cogs)]); cr.push(["1200","Inventory",money(cogs)]); } }
     if(b.kind==="purchase_return") { if(total-paid) dr.push(["2100","Supplier Payable",money(total-paid)]); if(paid) dr.push(["1000","Cash/Bank",paid]); cr.push(["1200","Inventory",total]); }
     if(b.kind==="sales_return") { dr.push(["4100","Sales Returns",total]); if(paid) cr.push(["1000","Cash/Bank",paid]); if(total-paid) cr.push(["2300","Customer Refund Payable",money(total-paid)]); if(returnCogs) { dr.push([String(b.resalable)==="false"?"5200":"1200",String(b.resalable)==="false"?"Damage Loss":"Inventory",money(returnCogs)]); cr.push(["5000","Cost of Goods Sold",money(returnCogs)]); } }
@@ -280,7 +280,11 @@ async function handleApi(request, env) {
     stmts.push(env.DB.prepare("INSERT INTO journal_entries(id,entry_date,source_type,source_id,memo) VALUES(?,?,?,?,?)").bind(entryId,date,b.kind,txid,no));
     for(const x of dr) stmts.push(env.DB.prepare("INSERT INTO journal_lines(id,journal_entry_id,account_code,account_name,debit,credit,party_id) VALUES(?,?,?,?,?,?,?)").bind(id(),entryId,x[0],x[1],x[2],0,b.party_id));
     for(const x of cr) stmts.push(env.DB.prepare("INSERT INTO journal_lines(id,journal_entry_id,account_code,account_name,debit,credit,party_id) VALUES(?,?,?,?,?,?,?)").bind(id(),entryId,x[0],x[1],0,x[2],b.party_id));
-    if(paid>0 && ["purchase","sale","purchase_return","sales_return"].includes(b.kind)) {
+    if(b.kind==="purchase") {
+      for(const p of purchasePayments) stmts.push(env.DB.prepare("INSERT INTO money_transactions(id,account_id,transaction_date,direction,amount,category,party_id,linked_transaction_id) VALUES(?,?,?,?,?,?,?,?)").bind(id(),p.account.id,date,"out",p.amount,"purchase_payment",b.party_id,txid));
+      storedPaymentMethod=purchasePayments.length===0?"due":purchasePayments.length>1?"other":purchasePayments[0].account.account_type;
+      stmts.push(env.DB.prepare("UPDATE business_transactions SET payment_method=? WHERE id=?").bind(storedPaymentMethod,txid));
+    } else if(paid>0 && ["sale","purchase_return","sales_return"].includes(b.kind)) {
       if(b.money_account_id==="due" || (!b.money_account_id && b.payment_method==="due")) return fail("পরিশোধের পরিমাণ দিলে নির্দিষ্ট Cash/Bank অ্যাকাউন্ট নির্বাচন করুন।");
       if(b.money_account_id) resolvedAccount=await env.DB.prepare("SELECT id,account_type FROM money_accounts WHERE id=? AND is_active=1").bind(b.money_account_id).first();
       else { const accountType=b.payment_method==="bank"?"bank":b.payment_method==="bkash"?"bkash":b.payment_method==="nagad"?"nagad":"cash"; resolvedAccount=await env.DB.prepare("SELECT id,account_type FROM money_accounts WHERE account_type=? AND is_active=1 ORDER BY rowid LIMIT 1").bind(accountType).first(); }
