@@ -307,8 +307,9 @@ async function handleApi(request, env) {
     const due=money(Number(tx.total)-Number(tx.paid));
     if(amount>due) return fail("বকেয়ার চেয়ে বেশি টাকা নেওয়া/দেওয়া যাবে না।");
     const isSale=tx.kind==="sale", isSalesReturn=tx.kind==="sales_return", je=id(), date=b.payment_date||today(); if(await isPeriodClosed(env,date)) return fail("এই তারিখের হিসাবের সময়কাল বন্ধ।",409); const newPaid=money(Number(tx.paid)+amount);
-    const debitCode=isSale?"1000":isSalesReturn?"2300":"2100", debitName=isSale?"Cash/Bank":isSalesReturn?"Customer Refund Payable":"Supplier Payable";
-    const creditCode=isSale?"1100":"1000", creditName=isSale?"Accounts Receivable":"Cash/Bank";
+    const accountCode=account.account_type==="bank"?"1010":"1000";
+    const debitCode=isSale?accountCode:isSalesReturn?"2300":"2100", debitName=isSale?account.name:isSalesReturn?"Customer Refund Payable":"Supplier Payable";
+    const creditCode=isSale?"1100":accountCode, creditName=isSale?"Accounts Receivable":account.name;
     await env.DB.batch([
       env.DB.prepare("UPDATE business_transactions SET paid=? WHERE id=?").bind(newPaid,tx.id),
       env.DB.prepare("INSERT INTO money_transactions(id,account_id,transaction_date,direction,amount,category,party_id,linked_transaction_id,reference_no,notes) VALUES(?,?,?,?,?,?,?,?,?,?)").bind(id(),account.id,date,isSale?"in":"out",amount,isSale?"dealer_collection":isSalesReturn?"customer_refund":"supplier_payment",tx.party_id,tx.id,b.reference_no||null,b.notes||null),
