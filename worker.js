@@ -208,7 +208,8 @@ async function handleApi(request, env) {
     const transaction=await env.DB.prepare("SELECT t.*,p.name party_name,p.phone party_phone,p.address party_address FROM business_transactions t LEFT JOIN parties p ON p.id=t.party_id WHERE t.id=?").bind(txid).first();
     if(!transaction) return fail("লেনদেন পাওয়া যায়নি।",404);
     const items=(await env.DB.prepare("SELECT ti.*,p.name product_name,p.sku,p.unit FROM transaction_items ti JOIN products p ON p.id=ti.product_id WHERE ti.transaction_id=? ORDER BY ti.rowid").bind(txid).all()).results;
-    return json({transaction,items});
+    const payments=(await env.DB.prepare("SELECT mt.amount,ma.name account_name,ma.account_type FROM money_transactions mt JOIN money_accounts ma ON ma.id=mt.account_id WHERE mt.linked_transaction_id=? AND mt.category='purchase_payment' ORDER BY mt.created_at").bind(txid).all()).results;
+    return json({transaction,items,payments});
   }
   if (path === "/api/due-transactions" && method === "GET") {
     const items=(await env.DB.prepare("SELECT t.*,p.name party_name FROM business_transactions t LEFT JOIN parties p ON p.id=t.party_id WHERE t.kind IN ('sale','purchase','sales_return') AND t.status='posted' AND t.total>t.paid ORDER BY t.transaction_date,t.created_at").all()).results;
